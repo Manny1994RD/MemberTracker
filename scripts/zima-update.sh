@@ -14,6 +14,9 @@ get() { docker inspect -f "$1" "$NAME"; }
 site_version() { curl -fsS -m 8 "$SITE/api/status" 2>/dev/null || true; }
 
 WORK=$(mktemp -d)
+# The system folders on ZimaOS are read-only, so Docker keeps its settings in the temporary folder.
+export HOME="$WORK" DOCKER_CONFIG="$WORK/docker"
+mkdir "$DOCKER_CONFIG"
 SWITCHED=0
 finish() {
   code=$?
