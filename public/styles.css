@@ -129,6 +129,13 @@ tr.click:hover td { background: var(--surface-2); }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 12px; align-items: center; }
 .legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; vertical-align: -1px; margin-right: 6px; }
 
+/* Member labels */
+.member-label.pending { color: #1d4ed8; background: #dbeafe; border-color: #93c5fd; }
+.member-label.team-leader, .member-label.group-leader { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.who[data-act="memberOpen"] { flex-wrap: wrap; white-space: normal; min-width: 0; gap: 6px; }
+.member-label-controls { display: grid; gap: 12px; }
+.leader .member-label { font-size: .9375rem; margin-left: 6px; vertical-align: middle; }
+
 /* Sheet: editor for one goal, and member profile */
 .overlay { position: fixed; inset: 0; background: var(--overlay); z-index: 40; display: flex; align-items: center; justify-content: center; padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
 .sheet { background: var(--surface); border-radius: 14px; width: min(440px, 100%); max-height: 100%; overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 30px 60px -20px rgba(0, 0, 0, .4); }

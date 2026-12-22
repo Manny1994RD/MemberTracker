@@ -63,7 +63,7 @@ test('leaders without a code, and the app code', async t => {
 
   // Everything else needs the app code
   const denied = [
-    ['members/' + id, { op: 'update', data: { name: 'Hacked' } }], ['members/' + id, { op: 'update', data: { phone: '1' } }],
+    ['members/' + id, { op: 'update', data: { name: 'Hacked' } }], ['members/' + id, { op: 'update', data: { phone: '1' } }], ['members/' + id, { op: 'update', data: { labels: ['pending'] } }],
     ['members/' + id, { op: 'update', data: { months: {}, teamId: 't1' } }], ['members/' + id, { op: 'delete' }],
     ['members/' + id, { op: 'set', data: { teamId: 't3', name: 'Overwritten', months: {} } }],
     ['teams/t1', { op: 'update', data: { name: 'Mine' } }], ['teams/t1', { op: 'update', data: { attTarget: 1 } }], ['teams/t1', { op: 'delete' }],
@@ -125,7 +125,7 @@ test('opens a database from version 1 and keeps its data', async t => {
     CREATE TABLE docs (col TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (col, id));
     INSERT INTO team_codes VALUES ('g:g1', 'abc');
     INSERT INTO docs VALUES ('groups', 'g1', '{"branchId":"moca","name":"Adultas"}', 1), ('teams', 't1', '{"branchId":"moca","groupId":"g1","num":1}', 1),
-      ('members', 'm1', '{"teamId":"t1","name":"Rosa","phone":"1","notes":"","months":{"2026-11":{"tithe":1}}}', 1);`);
+      ('members', 'm1', '{"teamId":"t1","name":"Rosa","phone":"1","notes":"","labels":["pending"],"futureField":true,"months":{"2026-11":{"tithe":1}}}', 1);`);
   old.close();
   const { server } = createApp({ dbFile, log: () => {} });
   await new Promise(r => server.listen(0, r));
@@ -134,6 +134,13 @@ test('opens a database from version 1 and keeps its data', async t => {
   assert.equal((await c('GET', '/api/data')).data.members.m1.months['2026-11'].tithe, 1);
   assert.equal((await c('POST', '/api/login', { code: '1925' })).status, 200);
   assert.equal((await c('GET', '/api/data')).data.members.m1.phone, '1');
+  // Labels, and fields this version doesn't know, are kept when a goal is checked
+  const upd = await client(`http://127.0.0.1:${server.address().port}`)('POST', '/api/docs/members/m1', { op: 'update', data: { months: { '2026-11': { edu: 1 } } } });
+  assert.equal(upd.status, 200);
+  assert.deepEqual([upd.data.data.labels, upd.data.data.futureField], [['pending'], true]);
+  assert.equal((await c('POST', '/api/docs/members/m1', { op: 'update', data: { labels: ['team-leader'] } })).status, 200);
+  assert.equal((await c('POST', '/api/docs/members/m1', { op: 'update', data: { labels: ['boss'] } })).status, 400);
+  assert.equal((await c('POST', '/api/docs/members/m1', { op: 'update', data: { name: '' } })).status, 400);
 });
 
 test('a malformed address does not stop the server', async t => {

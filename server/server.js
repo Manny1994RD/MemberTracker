@@ -171,7 +171,8 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
     const cleaned = clean(col, data, op === 'update');
     if (op === 'update' && !existing) throw Object.assign(new BadRequest('That record no longer exists.'), { status: 404 });
     const next = op === 'set' ? cleaned : merge(existing, cleaned);
-    if (op === 'update') clean(col, next, false);
+    // Only the change is checked in full, so an older record with extra fields can still be updated.
+    if (col !== 'teams' && !next.name) throw new BadRequest('name is required');
     const reason = denyReason(main, col, op, existing, cleaned);
     if (reason) throw fail(403, reason);
     if (col === 'members' && !db.doc('teams', next.teamId)) throw fail(404, 'That team doesn’t exist.');

@@ -7,8 +7,9 @@ const FIELDS = {
   branches: { name: 'str', order: 'num', hasTeams: 'bool', goals: 'nums', months: 'monthNums' },
   groups: { branchId: 'str', name: 'str', leader: 'str', order: 'num', future: 'bool', fruitGoal: 'num' },
   teams: { branchId: 'str', groupId: 'str', name: 'str', num: 'num', note: 'str', leader: 'str', fruitGoal: 'num', attTarget: 'num', fruit: 'nums' },
-  members: { teamId: 'str', name: 'str', tag: 'str', phone: 'str', notes: 'text', months: 'monthNums' },
+  members: { teamId: 'str', name: 'str', tag: 'str', labels: 'labels', phone: 'str', notes: 'text', months: 'monthNums' },
 };
+const MEMBER_LABELS = ['pending', 'team-leader', 'group-leader'];
 const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -48,6 +49,9 @@ function clean(col, data, partial) {
       case 'bool':
         if (typeof value !== 'boolean') throw new BadRequest(`${key} must be true or false`);
         out[key] = value; break;
+      case 'labels':
+        if (!Array.isArray(value) || value.some(l => !MEMBER_LABELS.includes(l))) throw new BadRequest(`${key} has an unknown label`);
+        out[key] = [...new Set(value)]; break;
       case 'nums': out[key] = checkNums(value, key); break;
       case 'monthNums': {
         if (!isPlainObject(value)) throw new BadRequest(`${key} must be an object`);

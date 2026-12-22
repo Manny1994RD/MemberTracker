@@ -254,6 +254,17 @@ function viewAdmin() {
   </form></div>`;
 }
 
+// Labels are only for information. They give no permissions.
+const MEMBER_LABELS = () => [
+  { id: 'pending', name: L('Pending', 'Pendiente') },
+  { id: 'team-leader', name: L('Team Leader', 'Líder de Equipo') },
+  { id: 'group-leader', name: L('Group Leader', 'Líder de Grupo') },
+];
+function memberLabels(m) {
+  return MEMBER_LABELS().filter(l => (m.labels || []).includes(l.id))
+    .map(l => `<span class="tag member-label ${l.id}">${l.name}</span>`).join(' ');
+}
+
 /* =====================================================================
    LEADERS: pick the team, then one checklist with everybody. No code.
    ===================================================================== */
@@ -341,7 +352,7 @@ function viewChecklist() {
     ${mo !== CURRENT_MONTH ? `<div class="lpast"><span>${L('You’re looking at a past month.', 'Estás viendo un mes pasado.')}</span><button type="button" class="lbtn" data-act="monthNow">${L('Go to this month', 'Ir a este mes')}</button></div>` : ''}
     ${ms.length ? `<p class="lsum">${L('Tap what each person has done. To undo, tap it again.', 'Toca lo que cada persona ya hizo. Para borrar, toca otra vez.')}<br><b>${L(`${full} of ${ms.length} people have everything done`, `${full} de ${ms.length} personas tienen todo completo`)}</b></p>` : ''}
     <div class="lpeople">${ms.map(m => { const c = mdone(m, t, mo); return `<section class="lcard" aria-label="${esc(m.name)}">
-      <h2><span>${esc(m.name)}${m.tag ? ` <small>${esc(m.tag)}</small>` : ''}</span><em class="${c === 7 ? 'ok' : ''}">${c === 7 ? `✓ ${L('All done', 'Completo')}` : L(`${c} of 7`, `${c} de 7`)}</em></h2>
+      <h2><span>${esc(m.name)}${m.tag ? ` <small>${esc(m.tag)}</small>` : ''}${memberLabels(m)}</span><em class="${c === 7 ? 'ok' : ''}">${c === 7 ? `✓ ${L('All done', 'Completo')}` : L(`${c} of 7`, `${c} de 7`)}</em></h2>
       ${GOALS().map(g => checkRow(m, t, g)).join('')}
     </section>`; }).join('')}</div>
     <section class="lcard lfruit"><div class="grow"><h2>${L('Team fruit', 'Fruto del equipo')}</h2><p>${L('Souls baptized in', 'Almas bautizadas en')} ${monthLabel(mo)}</p></div>
@@ -521,12 +532,12 @@ function viewTeam() {
     <div class="tablewrap members-table"><table>
       <thead><tr><th>${L('Member', 'Miembro')}</th>${GOALS().map(g => `<th class="c"><div class="thi">${icon(g.icon, 18)}${g.short}${goalTarget(t, g) > 1 ? ` ${goalTarget(t, g)}x` : ''}</div></th>`).join('')}<th class="c">${L('Total', 'Total')}</th></tr></thead>
       <tbody>${ms.map(m => { const c = mdone(m, t, mo); return `<tr>
-        <td><button class="who" data-act="memberOpen" data-m="${esc(m.id)}" style="border:0;background:transparent;padding:0;text-align:left">${plant(cntStage(c), 24, c <= 3)}<b>${esc(m.name)}</b>${m.tag ? ` <span class="tag info">${esc(m.tag)}</span>` : ''}</button></td>
+        <td><button class="who" data-act="memberOpen" data-m="${esc(m.id)}" style="border:0;background:transparent;padding:0;text-align:left">${plant(cntStage(c), 24, c <= 3)}<b>${esc(m.name)}</b>${m.tag ? ` <span class="tag info">${esc(m.tag)}</span>` : ''}${memberLabels(m)}</button></td>
         ${GOALS().map(g => { const s = mstatus(m, t, g, mo), v = mval(m, g.k, mo), tg = goalTarget(t, g); return `<td><button class="cell ${s}" data-act="goalOpen" data-m="${esc(m.id)}" data-k="${g.k}" aria-label="${esc(m.name)} · ${g.name}">${s === 'd' ? icon('check', 14).replace('#fff', 'currentColor') : tg > 1 ? `${v}/${tg}` : '—'}</button></td>`; }).join('')}
         <td class="c"><span class="tag ${c === 7 ? 'ok' : c >= 5 ? 'warn' : 'bad'}">${c}/7</span></td></tr>`; }).join('') || `<tr><td colspan="9" class="muted" style="padding:20px 8px">${L('No members yet. Add the first one above.', 'Aún no hay miembros. Agrega el primero arriba.')}</td></tr>`}</tbody>
     </table></div>
     <div class="mcards">${ms.map(m => { const c = mdone(m, t, mo); return `<div class="mcard">
-      <div class="row"><button class="who grow" data-act="memberOpen" data-m="${esc(m.id)}" style="border:0;background:transparent;padding:0;text-align:left">${plant(cntStage(c), 26, c <= 3)}<b>${esc(m.name)}</b>${m.tag ? ` <span class="tag info">${esc(m.tag)}</span>` : ''}</button><span class="tag ${c === 7 ? 'ok' : c >= 5 ? 'warn' : 'bad'}">${c}/7</span></div>
+      <div class="row"><button class="who grow" data-act="memberOpen" data-m="${esc(m.id)}" style="border:0;background:transparent;padding:0;text-align:left">${plant(cntStage(c), 26, c <= 3)}<b>${esc(m.name)}</b>${m.tag ? ` <span class="tag info">${esc(m.tag)}</span>` : ''}${memberLabels(m)}</button><span class="tag ${c === 7 ? 'ok' : c >= 5 ? 'warn' : 'bad'}">${c}/7</span></div>
       <div class="mgoals">${GOALS().map(g => { const s = mstatus(m, t, g, mo), v = mval(m, g.k, mo), tg = goalTarget(t, g); return `<button class="mgoal ${s}" data-act="goalOpen" data-m="${esc(m.id)}" data-k="${g.k}" aria-label="${esc(m.name)} · ${g.name}">${icon(g.icon, 18)}<span>${g.short}</span><b>${s === 'd' ? '✓' : tg > 1 ? `${v}/${tg}` : '—'}</b></button>`; }).join('')}</div>
     </div>`; }).join('') || `<p class="muted">${L('No members yet. Add the first one above.', 'Aún no hay miembros. Agrega el primero arriba.')}</p>`}</div>
     <div class="legend"><span><i style="background:var(--ok)"></i>${L('Done', 'Hecho')}</span><span><i style="background:var(--warn-bar)"></i>${L('In progress', 'En progreso')}</span><span><i style="background:var(--bad-soft);border:1px dashed var(--bad)"></i>${L('Missing', 'Falta')}</span></div>
@@ -603,6 +614,7 @@ function sheet() {
         <button class="btn" data-act="memberSave">${icon('check', 14)}${L('Save', 'Guardar')}</button></div>`;
   } else if (SHEET.type === 'team') {
     const t = { id: VIEW_TEAM, ...S.teams[VIEW_TEAM] };
+    const labelMember = teamMembers(t.id).find(m => m.id === SHEET.labelMember);
     body = `<div class="row"><div class="h grow">${L('Team settings', 'Ajustes del equipo')}</div>${close}</div>
       ${field('ts-name', L('Team name (optional)', 'Nombre del equipo (opcional)'), `value="${esc(t.name)}" placeholder="${L('Team', 'Equipo')} ${t.num}" maxlength="120" autocomplete="off"`)}
       ${field('ts-leader', L('Team leader', 'Líder del equipo'), `value="${esc(t.leader)}" maxlength="120" autocomplete="off"`)}
@@ -610,7 +622,12 @@ function sheet() {
       <div class="seg">${[1, 2, 3, 4].map(n => `<button type="button" class="${(SHEET.att || t.attTarget || 4) === n ? 'on' : ''}" data-act="attTarget" data-n="${n}">${n}</button>`).join('')}</div>
       <div class="row" style="justify-content:space-between">
         <button class="btn ${CONFIRM === 't-' + t.id ? 'danger' : 'ghost'}" data-act="teamDelete">${CONFIRM === 't-' + t.id ? L('Tap again: removes the team and its members', 'Toca otra vez: quita el equipo y sus miembros') : L('Remove team', 'Quitar equipo')}</button>
-        <button class="btn" data-act="teamSave">${icon('check', 14)}${L('Save', 'Guardar')}</button></div>`;
+        <button class="btn" data-act="teamSave">${icon('check', 14)}${L('Save', 'Guardar')}</button></div>
+      <hr><div class="h">${L('Member labels', 'Etiquetas de miembros')}</div>
+        <p class="small">${L('Display only. They grant no permissions. Changes are saved immediately.', 'Solo informativas. No otorgan permisos. Los cambios se guardan de inmediato.')}</p>
+        <div class="field"><label for="ts-label-member">${L('Select member', 'Seleccionar miembro')}</label>
+          <select class="sel" id="ts-label-member" data-act="labelMember"><option value="">${L('Select member…', 'Seleccionar miembro…')}</option>${teamMembers(t.id).map(m => `<option value="${esc(m.id)}" ${m.id === SHEET.labelMember ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>
+        ${labelMember ? `<div class="member-label-controls">${MEMBER_LABELS().map(l => `<label class="check"><input type="checkbox" data-act="memberLabel" data-m="${esc(labelMember.id)}" data-label="${l.id}" ${(labelMember.labels || []).includes(l.id) ? 'checked' : ''} ${SHEET.labelsBusy ? 'disabled' : ''}><span class="tag member-label ${l.id}">${l.name}</span></label>`).join('')}</div>` : ''}`;
   } else if (SHEET.type === 'addTeam') {
     const bid = TEAMS_BRANCH || BRANCHES()[0]?.id, gs = groupsOfBranch(bid);
     body = `<div class="row"><div class="h grow">${L('Add team', 'Agregar equipo')} · ${esc(S.branches[bid]?.name || '')}</div>${close}</div>
@@ -836,7 +853,22 @@ app.addEventListener('click', async e => {
 
 app.addEventListener('change', async e => {
   const el = e.target, act = el.dataset.act;
-  if (act === 'repMonth') { REPORT = { ...REPORT, month: el.value, draft: {} }; render(); }
+  if (act === 'labelMember') {
+    if (SHEET?.type !== 'team') return;
+    SHEET.labelMember = el.value; render();
+  }
+  else if (act === 'memberLabel') {
+    const m = S.members[el.dataset.m], label = el.dataset.label;
+    if (SHEET?.type !== 'team' || SHEET.labelsBusy || !m || m.teamId !== VIEW_TEAM || !MEMBER_LABELS().some(l => l.id === label)) return;
+    const labels = (m.labels || []).filter(l => l !== label);
+    if (el.checked) labels.push(label);
+    const currentSheet = SHEET;
+    currentSheet.labelsBusy = true;
+    await save('members', el.dataset.m, { labels });
+    currentSheet.labelsBusy = false;
+    render();
+  }
+  else if (act === 'repMonth') { REPORT = { ...REPORT, month: el.value, draft: {} }; render(); }
   else if (act === 'groupFruitGoal') save('groups', el.dataset.g, { fruitGoal: Math.max(0, Math.round(+el.value || 0)) });
   else if (act === 'branchName') { const name = el.value.trim(); if (name && name !== S.branches[el.dataset.b]?.name) save('branches', el.dataset.b, { name }); else render(); }
   else if (act === 'excelPick') {
