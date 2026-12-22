@@ -7,7 +7,7 @@ const FIELDS = {
   branches: { name: 'str', order: 'num', hasTeams: 'bool', goals: 'nums', months: 'monthNums' },
   groups: { branchId: 'str', name: 'str', leader: 'str', order: 'num', future: 'bool', fruitGoal: 'num' },
   teams: { branchId: 'str', groupId: 'str', name: 'str', num: 'num', note: 'str', leader: 'str', fruitGoal: 'num', attTarget: 'num', fruit: 'nums' },
-  members: { teamId: 'str', name: 'str', tag: 'str', phone: 'str', notes: 'text', months: 'monthNums' },
+  members: { teamId: 'str', name: 'str', tag: 'str', labels: 'labels', phone: 'str', notes: 'text', months: 'monthNums' },
 };
 const LEADER_TEAM_FIELDS = ['name', 'attTarget', 'fruit'];
 const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -39,6 +39,13 @@ function clean(col, data, partial) {
     const type = spec[key];
     if (!type) throw new BadRequest(`unknown field "${key}"`);
     switch (type) {
+      case 'labels':
+        // Display-only metadata: never used to determine access.
+        if (!Array.isArray(value) || value.length > 3 || new Set(value).size !== value.length ||
+            value.some(v => !['pending', 'team-leader', 'group-leader'].includes(v))) {
+          throw new BadRequest('labels must be distinct values from pending, team-leader, group-leader');
+        }
+        out[key] = [...value]; break;
       case 'str':
         if (typeof value !== 'string' || value.length > 120) throw new BadRequest(`${key} must be text up to 120 characters`);
         out[key] = value.trim(); break;

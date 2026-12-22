@@ -114,6 +114,47 @@ test('app code, team codes and permissions', async t => {
   assert.equal((await team('GET', '/api/me')).status, 401);
 });
 
+test('manual member labels round-trip independently of imported tags and permissions', async t => {
+  const { server, base } = await startServer();
+  t.after(() => server.close());
+  const main = client(base), team = client(base), other = client(base);
+  await main('POST', '/api/login', { code: '1925' });
+  await main('POST', '/api/example', {});
+  await team('POST', '/api/login', { code: '1111' });
+  await other('POST', '/api/login', { code: '2222' });
+  const path = '/api/docs/members/labelled';
+  const labels = ['pending', 'team-leader', 'group-leader'];
+  const created = await team('POST', path, { op: 'set', data: { teamId: 't1', name: 'Label test', tag: 'Ayudante/Tl', labels } });
+  assert.equal(created.status, 200);
+  assert.deepEqual(created.data.data.labels, labels);
+  assert.equal((await main('POST', path, { op: 'update', data: { labels: [] } })).status, 403);
+  assert.equal((await other('POST', path, { op: 'update', data: { labels: [] } })).status, 403);
+  assert.deepEqual((await team('GET', '/api/me')).data.access, { main: false, teams: ['t1'], groups: [] });
+  assert.equal((await team('POST', '/api/docs/groups/g-ejemplo', { op: 'update', data: { name: 'Not allowed' } })).status, 403);
+  let backup = (await main('GET', '/api/export')).data;
+  assert.deepEqual(backup.members.labelled.labels, labels);
+  assert.equal((await main('POST', '/api/import', backup)).status, 200);
+  const updated = await team('POST', path, { op: 'update', data: { labels: ['pending'] } });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.data.data.labels, ['pending']);
+  assert.equal(updated.data.data.tag, 'Ayudante/Tl');
+  assert.equal((await team('POST', path, { op: 'update', data: { labels: [] } })).status, 200);
+  const member = (await team('GET', '/api/data')).data.members.labelled;
+  assert.deepEqual(member.labels, []);
+  assert.equal(member.tag, 'Ayudante/Tl');
+  assert.equal((await main('POST', '/api/codes/group/g-ejemplo', { code: '8765' })).status, 200);
+  const group = client(base);
+  await group('POST', '/api/login', { code: '8765' });
+  assert.equal((await group('POST', path, { op: 'update', data: { labels } })).status, 200);
+  assert.equal((await group('POST', path, { op: 'update', data: { name: 'Updated profile' } })).status, 200);
+  assert.deepEqual((await group('GET', '/api/data')).data.members.labelled.labels, labels);
+  assert.deepEqual((await group('GET', '/api/me')).data.access, { main: false, teams: [], groups: ['g-ejemplo'] });
+  for (const invalid of [null, 'pending', ['admin'], ['pending', 'pending']]) {
+    assert.equal((await group('POST', path, { op: 'update', data: { labels: invalid } })).status, 400);
+  }
+  assert.deepEqual((await group('GET', '/api/data')).data.members.labelled.labels, labels);
+});
+
 test('wrong codes are limited', async t => {
   const { server, base } = await startServer();
   t.after(() => server.close());

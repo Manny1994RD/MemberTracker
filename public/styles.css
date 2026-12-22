@@ -84,6 +84,10 @@ main.wrap { padding-block: 22px 60px; display: flex; flex-direction: column; gap
 .tag.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-line); }
 .tag.bad { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-line); }
 .tag.info { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.member-label.pending { color: #1d4ed8; background: #dbeafe; border-color: #93c5fd; }
+.member-label.team-leader, .member-label.group-leader { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.who[data-act="memberOpen"] { flex-wrap: wrap; white-space: normal; min-width: 0; gap: 6px; }
+.member-label-controls { display: grid; gap: 12px; }
 
 .tablewrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
