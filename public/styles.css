@@ -134,6 +134,7 @@ tr.click:hover td { background: var(--surface-2); }
 .member-label.team-leader, .member-label.group-leader { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 .who[data-act="memberOpen"] { flex-wrap: wrap; white-space: normal; min-width: 0; gap: 6px; }
 .member-label-controls { display: grid; gap: 12px; }
+.leader .llabels .member-label:first-child { margin-left: 0; }
 .leader .member-label { font-size: .9375rem; margin-left: 6px; vertical-align: middle; }
 
 /* Sheet: editor for one goal, and member profile */
@@ -226,7 +227,7 @@ main.leader { font-size: 1.125rem; padding-block: 18px 40px; display: flex; flex
 .lpick { display: flex; align-items: center; gap: 14px; min-height: 84px; padding: 14px 16px; background: var(--surface); border: 2px solid #cbd5e1; border-radius: 16px; color: var(--ink); text-decoration: none; }
 .lpick .ic { width: 52px; height: 52px; border-radius: 12px; }
 .lpick b { display: block; font-size: 1.3125rem; line-height: 1.25; overflow-wrap: anywhere; }
-.lpick .grow span { display: block; color: #475569; font-size: 1.0625rem; margin-top: 2px; }
+.lpick .grow > span { display: block; color: #475569; font-size: 1.0625rem; margin-top: 2px; }
 .lpick > i { font-style: normal; font-size: 2rem; line-height: 1; color: var(--accent); }
 .lpick:active, .lback:active { background: var(--accent-soft); border-color: var(--accent); }
 .lcard { background: var(--surface); border: 1px solid #cbd5e1; border-radius: 16px; padding: 0 14px 8px; }

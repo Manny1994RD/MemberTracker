@@ -74,7 +74,7 @@ The workflow in `.github/workflows/docker-publish.yml` tests the app, then build
 
 - **The checklist:** tap a box when the person has done it, tap it again to undo. Goals done several times a month have one numbered box per time: tapping 3 means three times. Everything saves by itself, and the bar at the bottom says whether it was saved.
 - **Only with the app code:** phone numbers, notes, renaming or removing people, team and group settings, and fruit goals. The server never sends phone numbers or notes to someone without the code.
-- **Member labels:** in **Ajustes del equipo** (app code), mark someone as Pendiente, Líder de Equipo or Líder de Grupo. Labels are only for information.
+- **Member labels:** in **Ajustes del equipo** (app code), mark someone as Pendiente, Líder de Equipo or Líder de Grupo. Labels are only for information. A leader's labels also show next to their name on the group and team buttons. For a leader who isn't on any team list, use **Líder pendiente** in the group's or team's settings.
 - **Choosing a team:** a question with only one answer is skipped, for example when a branch has a single group. Branches without teams aren't listed.
 - **Branches and goals:** Santiago, La Vega, Moca, Puerto Plata and Jarabacoa are created at setup. You can rename, add or remove branches in **Ajustes**.
   - A branch's fruit adds up from its teams. A branch without teams enters its fruit in the monthly report.

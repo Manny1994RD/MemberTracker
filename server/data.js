@@ -5,8 +5,8 @@
 const COLS = ['branches', 'groups', 'teams', 'members'];
 const FIELDS = {
   branches: { name: 'str', order: 'num', hasTeams: 'bool', goals: 'nums', months: 'monthNums' },
-  groups: { branchId: 'str', name: 'str', leader: 'str', order: 'num', future: 'bool', fruitGoal: 'num' },
-  teams: { branchId: 'str', groupId: 'str', name: 'str', num: 'num', note: 'str', leader: 'str', fruitGoal: 'num', attTarget: 'num', fruit: 'nums' },
+  groups: { branchId: 'str', name: 'str', leader: 'str', order: 'num', future: 'bool', leaderPending: 'bool', fruitGoal: 'num' },
+  teams: { branchId: 'str', groupId: 'str', name: 'str', num: 'num', note: 'str', leader: 'str', leaderPending: 'bool', fruitGoal: 'num', attTarget: 'num', fruit: 'nums' },
   members: { teamId: 'str', name: 'str', tag: 'str', labels: 'labels', phone: 'str', notes: 'text', months: 'monthNums' },
 };
 const MEMBER_LABELS = ['pending', 'team-leader', 'group-leader'];

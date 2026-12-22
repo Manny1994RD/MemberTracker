@@ -283,6 +283,23 @@ function memberLabels(m) {
   return MEMBER_LABELS().filter(l => (m.labels || []).includes(l.id))
     .map(l => `<span class="tag member-label ${l.id}">${l.name}</span>`).join(' ');
 }
+// A leader's labels come from that person's own record on a team list. The name may be shorter in the
+// title ("Rosa Guzmán") than on the list ("Rosa Guzmán Pérez"), so a single match with all its words counts.
+const words = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+function findPerson(name, people) {
+  const w = words(name); if (!w.length) return null;
+  const same = people.filter(m => words(m.name).join(' ') === w.join(' '));
+  if (same.length) return same.find(m => m.labels?.length) || same[0];
+  const close = w.length > 1 ? people.filter(m => { const x = words(m.name); return w.every(k => x.includes(k)); }) : [];
+  return close.length === 1 ? close[0] : null;
+}
+const teamLeader = t => findPerson(t.leader, teamMembers(t.id));
+const groupLeader = g => findPerson(g.leader, teamsOfGroup(g.id).flatMap(t => teamMembers(t.id)));
+// A leader who isn't on any team list is marked as pending in the group's or team's own settings.
+const leaderLabels = (doc, person) => person ? memberLabels(person) : doc.leaderPending ? memberLabels({ labels: ['pending'] }) : '';
+const teamLeaderLabels = t => leaderLabels(t, teamLeader(t));
+const groupLeaderLabels = g => leaderLabels(g, groupLeader(g));
+const pendingCheck = (id, doc) => `<label class="check"><input type="checkbox" id="${id}" ${doc.leaderPending ? 'checked' : ''}>${L('Leader is pending', 'Líder pendiente')}</label>`;
 
 /* =====================================================================
    LEADERS: pick the team, then one checklist with everybody. 
@@ -291,7 +308,7 @@ const leadersBar = () => `<header class="ltop"><div class="lwrap">
     <a class="brand" href="#home">${icon('bible', 28)}Church Status</a>${langSeg()}</div></header>`;
 const leadersFoot = () => `<footer class="lfoot"><div class="lwrap"><a href="#region">${L('Region results', 'Resultados de la región')}</a><a href="#admin">${L('Administrator', 'Administrador')}</a></div></footer>`;
 const back = (href, text) => `<a class="lback" href="${href}"><span aria-hidden="true">‹</span> ${text}</a>`;
-const pick = (href, title, sub, ic = 'people') => `<a class="lpick" href="${href}"><span class="ic">${icon(ic, 28)}</span><span class="grow"><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</span><i aria-hidden="true">›</i></a>`;
+const pick = (href, title, sub, ic = 'people', labels = '') => `<a class="lpick" href="${href}"><span class="ic">${icon(ic, 28)}</span><span class="grow"><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}${labels ? `<span class="llabels">${labels}</span>` : ''}</span><i aria-hidden="true">›</i></a>`;
 const count = (n, one, many) => `${n}\u00a0${n === 1 ? one : many}`;
 const nTeams = n => count(n, L('team', 'equipo'), L('teams', 'equipos'));
 const nPeople = n => count(n, L('person', 'persona'), L('people', 'personas'));
@@ -320,14 +337,14 @@ function viewHome() {
     <p class="lhint">${L('Tap your branch.', 'Toca tu sucursal.')}</p>
     <div class="lpicks">${bs.map(b => pick(branchHref(b), b.name, nTeams(teamsOfBranch(b.id).length), 'pin')).join('')}</div>`;
 }
-const teamPick = t => pick(`#team-${t.id}`, teamName(t), [t.leader && `${L('Leader', 'Líder')}: ${t.leader}`, nPeople(teamCount(t))].filter(Boolean).join(' · '));
+const teamPick = t => pick(`#team-${t.id}`, teamName(t), [t.leader && `${L('Leader', 'Líder')}: ${t.leader}`, nPeople(teamCount(t))].filter(Boolean).join(' · '), 'people', teamLeaderLabels(t));
 function viewBranchPick(bid) {
   const b = S.branches[bid], up = branchBack();
   if (!b) return nothingHere();
   return `${up ? back(up, L('Back', 'Atrás')) : ''}
     <h1>${L('Which is your group?', '¿Cuál es tu grupo?')}</h1>
     <p class="lhint">${esc(b.name)}</p>
-    <div class="lpicks">${groupsWithTeams(bid).map(g => pick(groupHref(g), g.name, nTeams(teamsOfGroup(g.id).length))).join('')}${looseTeams(bid).map(teamPick).join('')}</div>`;
+    <div class="lpicks">${groupsWithTeams(bid).map(g => pick(groupHref(g), g.name, nTeams(teamsOfGroup(g.id).length), 'people', groupLeaderLabels(g))).join('')}${looseTeams(bid).map(teamPick).join('')}</div>`;
 }
 function viewGroupPick(gid) {
   const g = S.groups[gid];
@@ -335,7 +352,7 @@ function viewGroupPick(gid) {
   const up = groupBack(g);
   return `${up ? back(up, L('Back', 'Atrás')) : ''}
     <h1>${L('Which is your team?', '¿Cuál es tu equipo?')}</h1>
-    <p class="lhint">${esc(g.name)}</p>
+    <p class="lhint">${esc(g.name)} ${groupLeaderLabels(g)}</p>
     <div class="lpicks">${teamsOfGroup(gid).map(teamPick).join('')}</div>`;
 }
 
@@ -362,7 +379,7 @@ function viewChecklist() {
   if (!t) return nothingHere();
   const mo = TEAM_MONTH, ms = teamMembers(t.id), full = ms.filter(m => mdone(m, t, mo) === 7).length, up = teamBack(t);
   return `${up ? back(up, L('Change team', 'Cambiar de equipo')) : ''}
-    <div class="lhead"><h1>${esc(teamName(t))}</h1><p class="lhint">${esc([t.leader, groupName(t), S.branches[t.branchId]?.name].filter(Boolean).join(' · '))}</p></div>
+    <div class="lhead"><h1>${esc(teamName(t))}</h1><p class="lhint">${esc([t.leader, groupName(t), S.branches[t.branchId]?.name].filter(Boolean).join(' · '))} ${teamLeaderLabels(t)}</p></div>
     <div class="lmonth">
       <button type="button" id="month-prev" data-act="monthPrev" aria-label="${L('Previous month', 'Mes anterior')}">‹</button>
       <b>${monthLabel(mo)}</b>
@@ -493,7 +510,7 @@ function viewTeams() {
   const members = ts.reduce((a, t) => a + teamCount(t), 0);
   const row = t => { const h = teamHealth(t), f = teamFruit(t, yr); return `<tr class="click" data-act="openTeam" data-t="${esc(t.id)}" tabindex="0">
       <td><div class="who">${plant(pctStage(h), 28, h < 50)}<div><b>${esc(teamName(t))}</b><div class="small">${esc(t.note)}</div></div></div></td>
-      <td>${esc(t.leader) || '<span class="muted">—</span>'}</td><td class="c num">${teamCount(t)}</td>
+      <td>${esc(t.leader) || '<span class="muted">—</span>'} ${teamLeaderLabels(t)}</td><td class="c num">${teamCount(t)}</td>
       <td><div class="mcell"><div class="nums">${h}%<span></span></div>${bar(h / 100)}</div></td>
       <td class="c num">${f}</td>
       <td><span class="btn ghost sm">${L('Open', 'Abrir')}</span></td></tr>`; };
@@ -506,7 +523,7 @@ function viewTeams() {
   ${ts.length ? `<div class="grid split">
     <div class="grid">
       ${gs.map(g => { const gt = ts.filter(t => t.groupId === g.id), gf = groupFruit(g.id, yr), gg = +g.fruitGoal || 0; return `<div class="card">
-        <div class="row" style="flex-wrap:wrap"><div class="grow"><div class="h">${esc(g.name)} ${g.future ? `<span class="tag warn">${L('Future group', 'Futuro grupo')}</span>` : ''}</div>
+        <div class="row" style="flex-wrap:wrap"><div class="grow"><div class="h">${esc(g.name)} ${groupLeaderLabels(g)} ${g.future ? `<span class="tag warn">${L('Future group', 'Futuro grupo')}</span>` : ''}</div>
           <div class="small">${gt.length} ${L('teams', 'equipos')} · ${gt.reduce((a, t) => a + teamCount(t), 0)} ${L('members', 'miembros')}${g.leader ? ` · ${L('Leader', 'Líder')}: ${esc(g.leader)}` : ''}</div></div>
           <div class="mcell" style="min-width:150px"><div class="nums">${icon('fruit', 14)} ${gf}<span>/ ${gg} ${L('fruit this year', 'fruto del año')}</span></div>${bar(ratio(gf, gg))}</div>
           <button class="btn ghost sm" data-act="groupSettings" data-g="${esc(g.id)}">${icon('gear', 14)}${L('Group', 'Grupo')}</button></div>
@@ -534,7 +551,7 @@ function viewTeam() {
   return `
   <div class="head"><div class="grow">
       <a href="#teams" class="small" style="color:var(--accent);text-decoration:none">‹ ${L('All teams', 'Todos los equipos')}</a>
-      <h1>${esc(teamName(t))}</h1><p>${esc(groupName(t))} · ${esc(S.branches[t.branchId]?.name || '')}${t.leader ? ` · ${L('Leader', 'Líder')}: ${esc(t.leader)}` : ''}${t.note ? ` · <span class="tag warn">${esc(t.note)}</span>` : ''}</p></div>
+      <h1>${esc(teamName(t))}</h1><p>${esc(groupName(t))} · ${esc(S.branches[t.branchId]?.name || '')}${t.leader ? ` · ${L('Leader', 'Líder')}: ${esc(t.leader)} ${teamLeaderLabels(t)}` : ''}${t.note ? ` · <span class="tag warn">${esc(t.note)}</span>` : ''}</p></div>
     <div class="monthnav"><button data-act="monthPrev" aria-label="${L('Previous month', 'Mes anterior')}">‹</button><span>${monthLabel(mo)}</span><button data-act="monthNext" aria-label="${L('Next month', 'Mes siguiente')}" ${mo >= CURRENT_MONTH ? 'disabled' : ''}>›</button></div>
     <button class="btn ghost" data-act="teamSettings">${icon('gear', 16)}${L('Team settings', 'Ajustes del equipo')}</button>
   </div>
@@ -643,6 +660,7 @@ function sheet() {
     body = `<div class="row"><div class="h grow">${L('Team settings', 'Ajustes del equipo')}</div>${close}</div>
       ${field('ts-name', L('Team name (optional)', 'Nombre del equipo (opcional)'), `value="${esc(t.name)}" placeholder="${L('Team', 'Equipo')} ${t.num}" maxlength="120" autocomplete="off"`)}
       ${field('ts-leader', L('Team leader', 'Líder del equipo'), `value="${esc(t.leader)}" maxlength="120" autocomplete="off"`)}
+      ${t.leader && !teamLeader(t) ? pendingCheck('ts-pending', t) : ''}
       <div class="small">${L('Attendance goal per month', 'Meta de asistencia por mes')}</div>
       <div class="seg">${[1, 2, 3, 4].map(n => `<button type="button" class="${(SHEET.att || t.attTarget || 4) === n ? 'on' : ''}" data-act="attTarget" data-n="${n}">${n}</button>`).join('')}</div>
       <div class="row" style="justify-content:space-between">
@@ -667,6 +685,7 @@ function sheet() {
     body = `<div class="row"><div class="h grow">${L('Group settings', 'Ajustes del grupo')}</div>${close}</div>
       ${field('gs-name', L('Group name', 'Nombre del grupo'), `value="${esc(g.name)}" maxlength="120" autocomplete="off"`)}
       ${field('gs-leader', L('Group leader', 'Líder del grupo'), `value="${esc(g.leader)}" maxlength="120" autocomplete="off"`)}
+      ${groupLeader(g) ? `<div class="small">${L('This leader is on a team list. Change their label in that team’s settings.', 'Este líder está en la lista de un equipo. Cambia su etiqueta en los ajustes de ese equipo.')} ${groupLeaderLabels(g)}</div>` : pendingCheck('gs-pending', g)}
       ${field('gs-fruit', L('Yearly fruit goal for the group', 'Meta anual de fruto del grupo'), `type="number" min="0" value="${+g.fruitGoal || 0}"`)}
       <label class="check"><input type="checkbox" id="gs-future" ${g.future ? 'checked' : ''}>${L('Future group (planned, not yet open)', 'Futuro grupo (planificado, aún no abierto)')}</label>
       <div class="row" style="justify-content:space-between">
@@ -794,6 +813,7 @@ app.addEventListener('click', async e => {
       const patch = { name: val('ts-name') };
       if (SHEET.att) patch.attTarget = SHEET.att;
       patch.leader = val('ts-leader');
+      const tp = document.getElementById('ts-pending'); if (tp) patch.leaderPending = tp.checked;
       const id = VIEW_TEAM;
       SHEET = null;
       if (await save('teams', id, patch)) toast(L('Team saved.', 'Equipo guardado.'));
@@ -825,10 +845,10 @@ app.addEventListener('click', async e => {
     case 'pickTeamsBranch': TEAMS_BRANCH = el.dataset.b; break;
     case 'groupSettings': SHEET = { type: 'group', g: el.dataset.g }; break;
     case 'groupSave': {
-      const id = SHEET.g, name = val('gs-name');
+      const id = SHEET.g, name = val('gs-name'), gp = document.getElementById('gs-pending');
       if (!name) { toast(L('Write the group’s name.', 'Escribe el nombre del grupo.')); return; }
       SHEET = null;
-      if (await save('groups', id, { name, leader: val('gs-leader'), fruitGoal: Math.max(0, Math.round(+val('gs-fruit') || 0)), future: !!document.getElementById('gs-future')?.checked })) toast(L('Group saved.', 'Grupo guardado.'));
+      if (await save('groups', id, { name, leader: val('gs-leader'), fruitGoal: Math.max(0, Math.round(+val('gs-fruit') || 0)), future: !!document.getElementById('gs-future')?.checked, ...(gp ? { leaderPending: gp.checked } : {}) })) toast(L('Group saved.', 'Grupo guardado.'));
       return;
     }
     case 'groupDelete': {
