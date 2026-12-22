@@ -56,20 +56,18 @@ const periodLabel = () => {
    STATE & SERVER
    ===================================================================== */
 const S = { branches: {}, groups: {}, teams: {}, members: {} };
-let ACCESS = null, SCREEN = 'loading', LIVE = false, STATS = {}, CODED = [], CODED_G = [];
-const isMain = () => !!ACCESS?.main;
-// A team is open with its own code or its group's code.
-const hasTeam = tid => !!ACCESS?.teams?.includes(tid) || (!!S.teams[tid] && !!ACCESS?.groups?.includes(S.teams[tid].groupId));
-
+// The app code opens reports and settings (isMain). Leaders use the app without any code.
+let ACCESS = { main: false }, SCREEN = 'loading', LIVE = false;
+const isMain = () => ACCESS.main;
 async function api(method, url, body) {
   const res = await fetch(url, {
     method, credentials: 'same-origin',
     headers: { 'X-Lang': LANG, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  }).catch(() => { throw new Error(L('Check the internet connection.', 'Revisa la conexión a internet.')); });
   let data = {};
   try { data = await res.json(); } catch (e) {}
-  if (res.status === 401 && SCREEN === 'app' && !url.startsWith('/api/unlock')) { ACCESS = null; SCREEN = 'login'; stopLive(); render(); }
+  if (res.status === 403 && isMain()) refresh(); // the app-code session may have ended
   if (!res.ok) throw Object.assign(new Error(data.error || L('Couldn’t reach the server.', 'No se pudo conectar con el servidor.')), { status: res.status });
   return data;
 }
@@ -84,7 +82,6 @@ const teamsOfBranch = bid => TEAMS().filter(t => t.branchId === bid);
 const groupsOfBranch = bid => GROUPS().filter(g => g.branchId === bid);
 const branchHasTeams = b => TEAMS().some(t => t.branchId === b.id);
 const groupName = t => S.groups[t.groupId]?.name || '';
-const openTeams = () => TEAMS().filter(t => hasTeam(t.id));
 const teamMembers = tid => Object.entries(S.members).map(([id, d]) => ({ id, ...d })).filter(m => m.teamId === tid).sort((a, b) => a.name.localeCompare(b.name));
 
 function deepMerge(a, b) {
@@ -97,42 +94,66 @@ function deepMerge(a, b) {
 }
 
 // Change one record. The screen updates right away; the server confirms or the change is undone.
-async function save(col, id, data, op = 'update') {
-  const before = S[col][id];
+// Changes to the same record are sent one after another, so quick taps always end up in order.
+const QUEUE = {}, CONFIRMED = {};
+let PENDING = 0, STALE = false, SAVE_STATE = '', SAVE_NOTE = '';
+async function save(col, id, data, op = 'update', note = '') {
+  const key = `${col}/${id}`, prev = QUEUE[key] || Promise.resolve();
+  if (!QUEUE[key]) CONFIRMED[key] = S[col][id];
   if (op === 'delete') delete S[col][id];
   else S[col][id] = op === 'set' ? data : deepMerge(S[col][id], data);
+  PENDING++; SAVE_STATE = 'saving';
   render();
+  const send = prev.then(() => api('POST', `/api/docs/${col}/${encodeURIComponent(id)}`, { op, data: op === 'delete' ? undefined : data }));
+  const mine = QUEUE[key] = send.catch(() => {});
+  let error = null;
   try {
-    const out = await api('POST', `/api/docs/${col}/${encodeURIComponent(id)}`, { op, data: op === 'delete' ? undefined : data });
-    if (op !== 'delete' && out.data) { S[col][id] = out.data; render(); }
-    return true;
-  } catch (e) {
-    if (before === undefined) delete S[col][id]; else S[col][id] = before;
-    render(); toast(e.message);
-    return false;
+    const out = await send;
+    CONFIRMED[key] = op === 'delete' ? undefined : out.data;
+  } catch (e) { error = e; STALE = true; }
+  if (QUEUE[key] === mine) {
+    // Last change to this record: show exactly what the server has.
+    if (CONFIRMED[key] === undefined) delete S[col][id]; else S[col][id] = CONFIRMED[key];
+    delete QUEUE[key]; delete CONFIRMED[key];
   }
+  PENDING--;
+  if (error) { SAVE_STATE = 'error'; SAVE_NOTE = error.message; if (isMain()) toast(error.message); }
+  else if (!PENDING && SAVE_STATE === 'saving') { SAVE_STATE = 'saved'; SAVE_NOTE = note; }
+  if (!PENDING && STALE) await refresh();
+  render();
+  return !error;
 }
 
-async function loadData() {
-  const d = await api('GET', '/api/data');
-  S.branches = d.branches; S.groups = d.groups || {}; S.teams = d.teams; S.members = d.members; STATS = d.teamStats || {}; CODED = d.teamsWithCodes || []; CODED_G = d.groupsWithCodes || [];
+// Load everything again. Waits until nothing is being saved, so it can't undo a tap.
+async function refresh() {
+  STALE = true;
+  if (PENDING) return;
+  try {
+    const d = await api('GET', '/api/data');
+    if (PENDING) return;
+    ACCESS = d.access;
+    for (const col of Object.keys(S)) S[col] = d[col];
+    STALE = false; render();
+  } catch (e) { /* tried again when the connection comes back */ }
 }
+
 let ES = null;
 function startLive() {
   stopLive();
   ES = new EventSource('/api/events');
-  ES.onopen = () => { if (!LIVE) { LIVE = true; render(); } };
-  ES.onerror = () => { if (LIVE) { LIVE = false; render(); } };
+  // Each time the connection opens, catch up on what changed while the phone was asleep or offline.
+  ES.onopen = () => { LIVE = true; refresh(); render(); };
+  ES.onerror = () => {
+    if (LIVE) { LIVE = false; render(); }
+    if (ES && ES.readyState === EventSource.CLOSED) setTimeout(startLive, 5000);
+  };
   ES.addEventListener('doc', ev => {
     const { col, id, data } = JSON.parse(ev.data);
-    if (!S[col]) return;
+    if (!S[col] || QUEUE[`${col}/${id}`]) return;
     if (data === null) delete S[col][id]; else S[col][id] = data;
     render();
   });
-  ES.addEventListener('stats', ev => { STATS = JSON.parse(ev.data); render(); });
-  ES.addEventListener('reload', async () => {
-    try { ACCESS = (await api('GET', '/api/me')).access; await loadData(); render(); } catch (e) {}
-  });
+  ES.addEventListener('reload', refresh);
 }
 function stopLive() { if (ES) { ES.close(); ES = null; } LIVE = false; }
 
@@ -167,10 +188,9 @@ const mval = (m, k, month) => ((m.months || {})[month] || {})[k] || 0;
 const mstatus = (m, t, g, month) => { const v = mval(m, g.k, month), tg = goalTarget(t, g); return v >= tg ? 'd' : v > 0 ? 'p' : 'm'; };
 const mdone = (m, t, month) => GOALS().filter(g => mstatus(m, t, g, month) === 'd').length;
 const teamHealth = (t, month = CURRENT_MONTH) => {
-  if (!hasTeam(t.id) && month === CURRENT_MONTH) return STATS[t.id]?.health ?? 0;
   const ms = teamMembers(t.id); return ms.length ? Math.round(ms.reduce((a, m) => a + mdone(m, t, month), 0) / (ms.length * 7) * 100) : 0;
 };
-const teamCount = t => hasTeam(t.id) ? teamMembers(t.id).length : (STATS[t.id]?.members ?? 0);
+const teamCount = t => teamMembers(t.id).length;
 const teamName = t => t.name || `${L('Team', 'Equipo')} ${t.num}`;
 const initials = n => String(n || '?').split(' ').filter(Boolean).slice(0, 2).map(s => s[0]).join('').toUpperCase();
 const first = n => String(n || '').split(' ')[0];
@@ -180,17 +200,24 @@ const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(
 /* =====================================================================
    UI STATE
    ===================================================================== */
-let VIEW = 'region', VIEW_TEAM = null, TEAM_MONTH = CURRENT_MONTH;
+let VIEW = 'home', VIEW_ID = null, VIEW_TEAM = null, TEAM_MONTH = CURRENT_MONTH, ADDING = false;
 let SHEET = null;
 let REPORT = { branch: null, month: CURRENT_MONTH, draft: {} };
 let CONFIRM = null, BUSY = false, AUTH_ERR = '';
+// Leaders: home (branches) → branch-<id> (groups) → group-<id> (teams) → team-<id> (checklist).
 function readHash() {
-  const h = location.hash.replace('#', '');
-  if (h.startsWith('team-')) { VIEW = 'team'; VIEW_TEAM = h.slice(5); }
-  else if (['region', 'report', 'teams', 'settings'].includes(h)) VIEW = h;
-  else { VIEW = isMain() ? 'region' : 'team'; VIEW_TEAM = openTeams()[0]?.id; }
-  if (!isMain() && ['report', 'teams', 'settings'].includes(VIEW)) { VIEW = 'team'; VIEW_TEAM = openTeams()[0]?.id; }
+  const h = location.hash.replace('#', ''), id = h.slice(h.indexOf('-') + 1);
+  VIEW_ID = null;
+  if (h.startsWith('team-')) { VIEW = 'team'; VIEW_TEAM = id; }
+  else if (!isMain() && h.startsWith('branch-')) { VIEW = 'branch'; VIEW_ID = id; }
+  else if (!isMain() && h.startsWith('group-')) { VIEW = 'group'; VIEW_ID = id; }
+  else if (h === 'region' || (isMain() && ['report', 'teams', 'settings'].includes(h))) VIEW = h;
+  else if (!isMain() && ['admin', 'report', 'teams', 'settings'].includes(h)) VIEW = 'admin';
+  else VIEW = isMain() ? 'region' : 'home';
 }
+// The leader's team is remembered on this phone, so next time the checklist opens by itself.
+const remembered = () => { try { return localStorage.getItem('cs-team'); } catch (e) { return null; } };
+const remember = tid => { try { localStorage.setItem('cs-team', tid); } catch (e) {} };
 let toastTimer;
 function toast(msg) {
   let el = document.getElementById('toast');
@@ -207,8 +234,8 @@ const val = id => (document.getElementById(id)?.value ?? '').trim();
 const langSeg = () => `<div class="seg"><button type="button" class="${LANG === 'es' ? 'on' : ''}" data-act="lang" data-l="es">ES</button><button type="button" class="${LANG === 'en' ? 'on' : ''}" data-act="lang" data-l="en">EN</button></div>`;
 let CODE_IN = '';
 const codeAttrs = len => `type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="${len}"`;
-// Number keypad used to enter the app code and team codes
-function codePad(form, submitLabel) {
+// Number keypad used to enter the app code
+function codePad(submitLabel) {
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'del', '0', 'ok'];
   return `<label class="sr" for="code-in">${L('Code', 'Código')}</label>
     <input id="code-in" class="pin-input" ${codeAttrs(8)} value="${esc(CODE_IN)}" placeholder="••••" aria-describedby="code-err">
@@ -219,13 +246,111 @@ function codePad(form, submitLabel) {
         ? `<button type="submit" class="ok" ${BUSY || CODE_IN.length < 4 ? 'disabled' : ''}>${submitLabel}</button>`
         : `<button type="button" data-act="pinKey" data-k="${k}">${k}</button>`).join('')}</div>`;
 }
-function screenLogin() {
+function viewAdmin() {
   return `<div class="auth"><form class="card pinpad" data-form="login">
-    <div class="row" style="justify-content:space-between"><div class="brandmark">${icon('bible', 28)}Church Status</div>${langSeg()}</div>
-    <h1>${L('Enter the code', 'Escribe el código')}</h1>
-    <p class="small" style="margin:0;text-align:center">${L('Use the app code, or your group’s code to go straight to your group’s teams.', 'Usa el código de la app, o el código de tu grupo para ir directo a los equipos de tu grupo.')}</p>
-    ${codePad('login', L('Enter', 'Entrar'))}
+    <h1>${L('Administrator', 'Administrador')}</h1>
+    <p class="small" style="margin:0;text-align:center">${L('Enter the app code for reports and settings. Leaders don’t need a code.', 'Escribe el código de la app para los reportes y ajustes. Los líderes no necesitan código.')}</p>
+    ${codePad(L('Enter', 'Entrar'))}
   </form></div>`;
+}
+
+/* =====================================================================
+   LEADERS: pick the team, then one checklist with everybody. No code.
+   ===================================================================== */
+const leadersBar = () => `<header class="ltop"><div class="lwrap">
+    <a class="brand" href="#home">${icon('bible', 28)}Church Status</a>${langSeg()}</div></header>`;
+const leadersFoot = () => `<footer class="lfoot"><div class="lwrap"><a href="#region">${L('Region results', 'Resultados de la región')}</a><a href="#admin">${L('Administrator', 'Administrador')}</a></div></footer>`;
+const back = (href, text) => `<a class="lback" href="${href}"><span aria-hidden="true">‹</span> ${text}</a>`;
+const pick = (href, title, sub, ic = 'people') => `<a class="lpick" href="${href}"><span class="ic">${icon(ic, 28)}</span><span class="grow"><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</span><i aria-hidden="true">›</i></a>`;
+const count = (n, one, many) => `${n}\u00a0${n === 1 ? one : many}`;
+const nTeams = n => count(n, L('team', 'equipo'), L('teams', 'equipos'));
+const nPeople = n => count(n, L('person', 'persona'), L('people', 'personas'));
+
+// A question with only one answer is skipped, going forward and going back.
+const branchesWithTeams = () => BRANCHES().filter(branchHasTeams);
+const groupsWithTeams = bid => groupsOfBranch(bid).filter(g => TEAMS().some(t => t.groupId === g.id));
+const looseTeams = bid => teamsOfBranch(bid).filter(t => !S.groups[t.groupId]);
+const teamsOfGroup = gid => TEAMS().filter(t => t.groupId === gid);
+const groupHref = g => { const ts = teamsOfGroup(g.id); return ts.length === 1 ? `#team-${ts[0].id}` : `#group-${g.id}`; };
+const branchHref = b => { const gs = groupsWithTeams(b.id); return gs.length === 1 && !looseTeams(b.id).length ? groupHref(gs[0]) : `#branch-${b.id}`; };
+const branchBack = () => branchesWithTeams().length > 1 ? '#home' : '';
+const groupBack = g => groupsWithTeams(g.branchId).length > 1 || looseTeams(g.branchId).length ? `#branch-${g.branchId}` : branchBack();
+const teamBack = t => {
+  const g = S.groups[t.groupId];
+  if (!g) return `#branch-${t.branchId}`;
+  return teamsOfGroup(t.groupId).length > 1 ? `#group-${t.groupId}` : groupBack(g);
+};
+
+const nothingHere = () => `<div class="lcard lempty">${plant(1, 70)}<p>${L('This isn’t here anymore.', 'Esto ya no está aquí.')}</p><a class="lbtn" href="#home">${L('Choose my team', 'Elegir mi equipo')}</a></div>`;
+function viewHome() {
+  const bs = branchesWithTeams();
+  if (!bs.length) return `<div class="lcard lempty">${plant(1, 70)}<p>${L('There are no teams yet. The administrator needs to add them.', 'Todavía no hay equipos. El administrador tiene que agregarlos.')}</p></div>`;
+  if (bs.length === 1) return viewBranchPick(bs[0].id);
+  return `<h1>${L('Which is your branch?', '¿Cuál es tu sucursal?')}</h1>
+    <p class="lhint">${L('Tap your branch.', 'Toca tu sucursal.')}</p>
+    <div class="lpicks">${bs.map(b => pick(branchHref(b), b.name, nTeams(teamsOfBranch(b.id).length), 'pin')).join('')}</div>`;
+}
+const teamPick = t => pick(`#team-${t.id}`, teamName(t), [t.leader && `${L('Leader', 'Líder')}: ${t.leader}`, nPeople(teamCount(t))].filter(Boolean).join(' · '));
+function viewBranchPick(bid) {
+  const b = S.branches[bid], up = branchBack();
+  if (!b) return nothingHere();
+  return `${up ? back(up, L('Back', 'Atrás')) : ''}
+    <h1>${L('Which is your group?', '¿Cuál es tu grupo?')}</h1>
+    <p class="lhint">${esc(b.name)}</p>
+    <div class="lpicks">${groupsWithTeams(bid).map(g => pick(groupHref(g), g.name, nTeams(teamsOfGroup(g.id).length))).join('')}${looseTeams(bid).map(teamPick).join('')}</div>`;
+}
+function viewGroupPick(gid) {
+  const g = S.groups[gid];
+  if (!g) return nothingHere();
+  const up = groupBack(g);
+  return `${up ? back(up, L('Back', 'Atrás')) : ''}
+    <h1>${L('Which is your team?', '¿Cuál es tu equipo?')}</h1>
+    <p class="lhint">${esc(g.name)}</p>
+    <div class="lpicks">${teamsOfGroup(gid).map(teamPick).join('')}</div>`;
+}
+
+// One goal of one person: a box to check, or one numbered box for each time.
+function checkRow(m, t, g) {
+  const v = mval(m, g.k, TEAM_MONTH), tg = goalTarget(t, g);
+  const box = n => {
+    const on = v >= n, label = tg === 1 ? g.name : `${g.name}, ${n} ${n === 1 ? L('time', 'vez') : L('times', 'veces')}`;
+    return `<button type="button" class="lbox ${on ? 'on' : ''}" id="c-${esc(m.id)}-${g.k}-${n}" data-act="check" data-m="${esc(m.id)}" data-k="${g.k}" data-n="${n}" aria-pressed="${on}" aria-label="${esc(m.name)}: ${label}">${tg === 1 ? `<span>${g.name}</span>` : ''}<i aria-hidden="true">${on ? '✓' : tg === 1 ? '' : n}</i></button>`;
+  };
+  if (tg === 1) return `<div class="lrow one ${v ? 'done' : ''}">${box(1)}</div>`;
+  return `<div class="lrow ${v >= tg ? 'done' : ''}"><span class="lname">${g.name}</span><div class="lboxes">${Array.from({ length: tg }, (_, i) => box(i + 1)).join('')}</div></div>`;
+}
+function saveBar() {
+  const [cls, text] = SAVE_STATE === 'error' ? ['bad', `✕ ${L('Not saved.', 'No se guardó.')} ${esc(SAVE_NOTE)}`]
+    : !LIVE ? ['wait', L('No connection. Trying again…', 'Sin conexión. Intentando de nuevo…')]
+    : SAVE_STATE === 'saving' ? ['wait', L('Saving…', 'Guardando…')]
+    : SAVE_STATE === 'saved' ? ['ok', `✓ ${L('Saved', 'Guardado')}${SAVE_NOTE ? ` · ${esc(SAVE_NOTE)}` : ''}`]
+    : ['', L('Everything you tap is saved by itself.', 'Todo lo que tocas se guarda solo.')];
+  return `<div class="lsave ${cls}" role="status">${text}</div>`;
+}
+function viewChecklist() {
+  const t = S.teams[VIEW_TEAM] ? { id: VIEW_TEAM, ...S.teams[VIEW_TEAM] } : null;
+  if (!t) return nothingHere();
+  const mo = TEAM_MONTH, ms = teamMembers(t.id), full = ms.filter(m => mdone(m, t, mo) === 7).length, up = teamBack(t);
+  return `${up ? back(up, L('Change team', 'Cambiar de equipo')) : ''}
+    <div class="lhead"><h1>${esc(teamName(t))}</h1><p class="lhint">${esc([t.leader, groupName(t), S.branches[t.branchId]?.name].filter(Boolean).join(' · '))}</p></div>
+    <div class="lmonth">
+      <button type="button" id="month-prev" data-act="monthPrev" aria-label="${L('Previous month', 'Mes anterior')}">‹</button>
+      <b>${monthLabel(mo)}</b>
+      <button type="button" id="month-next" data-act="monthNext" aria-label="${L('Next month', 'Mes siguiente')}" ${mo >= CURRENT_MONTH ? 'disabled' : ''}>›</button>
+    </div>
+    ${mo !== CURRENT_MONTH ? `<div class="lpast"><span>${L('You’re looking at a past month.', 'Estás viendo un mes pasado.')}</span><button type="button" class="lbtn" data-act="monthNow">${L('Go to this month', 'Ir a este mes')}</button></div>` : ''}
+    ${ms.length ? `<p class="lsum">${L('Tap what each person has done. To undo, tap it again.', 'Toca lo que cada persona ya hizo. Para borrar, toca otra vez.')}<br><b>${L(`${full} of ${ms.length} people have everything done`, `${full} de ${ms.length} personas tienen todo completo`)}</b></p>` : ''}
+    <div class="lpeople">${ms.map(m => { const c = mdone(m, t, mo); return `<section class="lcard" aria-label="${esc(m.name)}">
+      <h2><span>${esc(m.name)}${m.tag ? ` <small>${esc(m.tag)}</small>` : ''}</span><em class="${c === 7 ? 'ok' : ''}">${c === 7 ? `✓ ${L('All done', 'Completo')}` : L(`${c} of 7`, `${c} de 7`)}</em></h2>
+      ${GOALS().map(g => checkRow(m, t, g)).join('')}
+    </section>`; }).join('')}</div>
+    <section class="lcard lfruit"><div class="grow"><h2>${L('Team fruit', 'Fruto del equipo')}</h2><p>${L('Souls baptized in', 'Almas bautizadas en')} ${monthLabel(mo)}</p></div>
+      <div class="lcount"><button type="button" id="fruit-dec" data-act="fruitDec" aria-label="${L('One less', 'Uno menos')}" ${(t.fruit || {})[mo] ? '' : 'disabled'}>−</button><b>${(t.fruit || {})[mo] || 0}</b><button type="button" id="fruit-inc" data-act="fruitInc" aria-label="${L('One more', 'Uno más')}">+</button></div></section>
+    ${ADDING ? `<form class="lcard ladd" data-form="addMember"><label for="new-member">${L('Name of the new person', 'Nombre de la persona nueva')}</label>
+        <input class="input" id="new-member" autocomplete="off" maxlength="120">
+        <div class="row"><button type="button" class="lbtn ghost" data-act="addCancel">${L('Cancel', 'Cancelar')}</button><button type="submit" class="lbtn grow">${L('Add', 'Agregar')}</button></div></form>`
+      : `<button type="button" class="lbtn ghost wide" data-act="addOpen">+ ${L('Add a person', 'Agregar una persona')}</button>`}
+    ${saveBar()}`;
 }
 
 /* =====================================================================
@@ -235,27 +360,22 @@ const periodSeg = () => `<div class="seg" role="group" aria-label="${L('Period',
   .map(([k, t]) => `<button class="${PERIOD === k ? 'on' : ''}" data-act="period" data-p="${k}">${t}</button>`).join('')}</div>`;
 
 function topBar() {
-  const myTeams = openTeams().map(t => t.id);
-  const tabs = isMain()
-    ? [['region', 'pin', L('Region', 'Región')], ['report', 'pencil', L('Monthly report', 'Reporte mensual')], ['teams', 'people', L('Teams', 'Equipos')], ['settings', 'gear', L('Settings', 'Ajustes')]]
-    : [...myTeams.map(t => [`team-${t}`, 'people', teamName(S.teams[t])]), ['region', 'pin', L('Region', 'Región')]];
-  const cur = VIEW === 'team' ? (isMain() ? 'teams' : `team-${VIEW_TEAM}`) : VIEW;
-  const who = isMain() ? L('App code', 'Código de la app') : ACCESS?.groups?.length ? L('Group code', 'Código de grupo') : L('Team code', 'Código de equipo');
+  const tabs = [['region', 'pin', L('Region', 'Región')], ['report', 'pencil', L('Monthly report', 'Reporte mensual')], ['teams', 'people', L('Teams', 'Equipos')], ['settings', 'gear', L('Settings', 'Ajustes')]];
+  const cur = VIEW === 'team' ? 'teams' : VIEW;
   return `<header class="top"><div class="wrap">
     <div class="brand">${icon('bible', 26)}<div>Church Status<small>${L('Santiago Region', 'Región Santiago')}</small></div></div>
     <nav class="tabs">${tabs.map(([h, ic, t]) => `<a href="#${h}" class="${cur === h ? 'on' : ''}">${icon(ic, 16)}${esc(t)}</a>`).join('')}</nav>
     <div class="right">
       <span class="live ${LIVE ? '' : 'off'}" title="${LIVE ? L('Changes appear live', 'Los cambios aparecen en vivo') : L('Reconnecting…', 'Reconectando…')}"><i></i>${LIVE ? L('Live', 'En vivo') : L('Reconnecting', 'Reconectando')}</span>
       ${langSeg()}
-      <div class="usermenu"><div class="who-me">${who}<small>${myTeams.length ? `${myTeams.length} ${L('team(s) open', 'equipo(s) abiertos')}` : '&nbsp;'}</small></div>
-        <button class="btn ghost sm" data-act="logout">${L('Lock', 'Cerrar')}</button></div>
+      <button class="btn ghost sm" data-act="logout">${L('Lock', 'Cerrar')}</button>
     </div>
   </div></header>`;
 }
 
 function viewRegion() {
   const rp = regionPct(), bs = BRANCHES();
-  return `
+  return `${isMain() ? '' : back('#home', L('Back', 'Atrás'))}
   <div class="head"><div class="grow"><h1>${L('Santiago Region', 'Región Santiago')}</h1><p>${L('General Assembly goals', 'Metas de Asamblea General')} · ${bs.length} ${L('branches', 'sucursales')} · ${periodLabel()}</p></div>
     ${periodSeg()}
     ${isMain() ? `<a class="btn" href="#report">${icon('pencil', 16)}${L('Enter monthly report', 'Ingresar reporte mensual')}</a>` : `<span class="tag info">${L('View only', 'Solo lectura')}</span>`}
@@ -346,18 +466,18 @@ function viewTeams() {
       <td>${esc(t.leader) || '<span class="muted">—</span>'}</td><td class="c num">${teamCount(t)}</td>
       <td><div class="mcell"><div class="nums">${h}%<span></span></div>${bar(h / 100)}</div></td>
       <td class="c num">${f}</td>
-      <td><span class="btn ghost sm">${hasTeam(t.id) ? L('Open', 'Abrir') : `🔒 ${L('Open', 'Abrir')}`}</span></td></tr>`; };
+      <td><span class="btn ghost sm">${L('Open', 'Abrir')}</span></td></tr>`; };
   const head = `<thead><tr><th>${L('Team', 'Equipo')}</th><th>${L('Leader', 'Líder')}</th><th class="c">${L('Members', 'Miembros')}</th><th>${L('7 goals this month', '7 metas este mes')}</th><th class="c">${L('Fruit this year', 'Fruto este año')}</th><th></th></tr></thead>`;
   const loose = ts.filter(t => !S.groups[t.groupId]);
   return `
-  <div class="head"><div class="grow"><h1>${L('Teams', 'Equipos')}</h1><p>${L('Pick a branch. Opening a team asks for its group’s code.', 'Elige una sucursal. Abrir un equipo pide el código de su grupo.')}</p></div>
+  <div class="head"><div class="grow"><h1>${L('Teams', 'Equipos')}</h1><p>${L('Pick a branch, then open a team.', 'Elige una sucursal y abre un equipo.')}</p></div>
     <button class="btn" data-act="addTeamOpen">${icon('people', 16)}${L('Add team', 'Agregar equipo')}</button></div>
   <div class="chips">${bs.map(x => `<button class="chip ${x.id === b.id ? 'on' : ''}" data-act="pickTeamsBranch" data-b="${esc(x.id)}">${esc(x.name)} <span class="muted">${teamsOfBranch(x.id).length}</span></button>`).join('')}</div>
   ${ts.length ? `<div class="grid split">
     <div class="grid">
       ${gs.map(g => { const gt = ts.filter(t => t.groupId === g.id), gf = groupFruit(g.id, yr), gg = +g.fruitGoal || 0; return `<div class="card">
         <div class="row" style="flex-wrap:wrap"><div class="grow"><div class="h">${esc(g.name)} ${g.future ? `<span class="tag warn">${L('Future group', 'Futuro grupo')}</span>` : ''}</div>
-          <div class="small">${gt.length} ${L('teams', 'equipos')} · ${gt.reduce((a, t) => a + teamCount(t), 0)} ${L('members', 'miembros')}${g.leader ? ` · ${L('Leader', 'Líder')}: ${esc(g.leader)}` : ''} · ${CODED_G.includes(g.id) ? L('Group code set', 'Con código de grupo') : `<span style="color:var(--warn)">${L('No group code', 'Sin código de grupo')}</span>`}</div></div>
+          <div class="small">${gt.length} ${L('teams', 'equipos')} · ${gt.reduce((a, t) => a + teamCount(t), 0)} ${L('members', 'miembros')}${g.leader ? ` · ${L('Leader', 'Líder')}: ${esc(g.leader)}` : ''}</div></div>
           <div class="mcell" style="min-width:150px"><div class="nums">${icon('fruit', 14)} ${gf}<span>/ ${gg} ${L('fruit this year', 'fruto del año')}</span></div>${bar(ratio(gf, gg))}</div>
           <button class="btn ghost sm" data-act="groupSettings" data-g="${esc(g.id)}">${icon('gear', 14)}${L('Group', 'Grupo')}</button></div>
         <div class="tablewrap"><table>${head}<tbody>${gt.map(row).join('') || `<tr><td colspan="6" class="muted">${L('No teams in this group.', 'Este grupo no tiene equipos.')}</td></tr>`}</tbody></table></div>
@@ -376,20 +496,14 @@ function viewTeams() {
 
 function viewTeam() {
   const t = S.teams[VIEW_TEAM] ? { id: VIEW_TEAM, ...S.teams[VIEW_TEAM] } : null;
-  if (!t) return `<div class="card empty"><div class="h">${L('That team no longer exists', 'Ese equipo ya no existe')}</div><a class="btn" href="#${isMain() ? 'teams' : 'region'}">${isMain() ? L('All teams', 'Todos los equipos') : L('See region', 'Ver región')}</a></div>`;
-  if (!hasTeam(t.id)) return `<div class="auth" style="min-height:auto;padding:10px 0"><form class="card pinpad" data-form="unlock" data-t="${esc(t.id)}">
-      <div class="row">${plant(pctStage(teamHealth(t)), 34)}<div><div class="h">${esc(teamName(t))}</div><div class="small">${esc(groupName(t))} · ${esc(S.branches[t.branchId]?.name || '')}</div></div></div>
-      <h1 style="font-size:19px">${L('Enter the group’s code', 'Escribe el código del grupo')}</h1>
-      ${codePad('unlock', L('Open', 'Abrir'))}
-      ${isMain() ? `<a href="#teams" class="small" style="text-align:center;color:var(--accent);text-decoration:none">‹ ${L('All teams', 'Todos los equipos')}</a>` : ''}
-    </form></div>`;
+  if (!t) return `<div class="card empty"><div class="h">${L('That team no longer exists', 'Ese equipo ya no existe')}</div><a class="btn" href="#teams">${L('All teams', 'Todos los equipos')}</a></div>`;
   const mo = TEAM_MONTH, ms = teamMembers(t.id), h = teamHealth(t, mo), yr = monthsToDate();
   const gYear = groupFruit(t.groupId, yr), fYear = teamFruit(t, yr), fMonth = (t.fruit || {})[mo] || 0, fg = +(S.groups[t.groupId]?.fruitGoal) || 0;
   const complete = ms.filter(m => mdone(m, t, mo) === 7).length;
   const follow = ms.filter(m => mdone(m, t, mo) <= 3);
   return `
   <div class="head"><div class="grow">
-      ${isMain() ? `<a href="#teams" class="small" style="color:var(--accent);text-decoration:none">‹ ${L('All teams', 'Todos los equipos')}</a>` : ''}
+      <a href="#teams" class="small" style="color:var(--accent);text-decoration:none">‹ ${L('All teams', 'Todos los equipos')}</a>
       <h1>${esc(teamName(t))}</h1><p>${esc(groupName(t))} · ${esc(S.branches[t.branchId]?.name || '')}${t.leader ? ` · ${L('Leader', 'Líder')}: ${esc(t.leader)}` : ''}${t.note ? ` · <span class="tag warn">${esc(t.note)}</span>` : ''}</p></div>
     <div class="monthnav"><button data-act="monthPrev" aria-label="${L('Previous month', 'Mes anterior')}">‹</button><span>${monthLabel(mo)}</span><button data-act="monthNext" aria-label="${L('Next month', 'Mes siguiente')}" ${mo >= CURRENT_MONTH ? 'disabled' : ''}>›</button></div>
     <button class="btn ghost" data-act="teamSettings">${icon('gear', 16)}${L('Team settings', 'Ajustes del equipo')}</button>
@@ -421,34 +535,22 @@ function viewTeam() {
 
 function viewSettings() {
   const bs = BRANCHES();
-  const missing = Object.keys(S.groups).filter(g => !CODED_G.includes(g)).length + Object.keys(S.teams).filter(t => !S.groups[S.teams[t].groupId] && !CODED.includes(t)).length;
-  const codeRow = (kind, id, label, sub, has) => `<form class="list-row" data-form="${kind}Code" data-id="${esc(id)}"><div class="grow"><b>${esc(label)}</b><div class="small">${sub ? esc(sub) + ' · ' : ''}${has ? L('Has a code', 'Tiene código') : `<span style="color:var(--warn)">${L('No code yet', 'Sin código aún')}</span>`}</div></div>
-      <input class="input num" style="width:110px" id="${kind}c-${esc(id)}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="${L('New', 'Nuevo')}" aria-label="${L('New code for', 'Nuevo código para')} ${esc(label)}"><button class="btn ghost sm" type="submit">${L('Save', 'Guardar')}</button></form>`;
   return `
-  <div class="head"><div class="grow"><h1>${L('Settings', 'Ajustes')}</h1><p>${L('Codes, Excel import, branches and backups.', 'Códigos, importar Excel, sucursales y copias de seguridad.')}</p></div></div>
+  <div class="head"><div class="grow"><h1>${L('Settings', 'Ajustes')}</h1><p>${L('App code, Excel import, branches and backups.', 'Código de la app, importar Excel, sucursales y copias de seguridad.')}</p></div></div>
   <div class="settings-grid">
     <div class="card">
       <div class="h">${L('Import teams from Excel', 'Importar equipos desde Excel')}</div>
       <p class="small">${L('Upload the church directory (.xlsx): one sheet per branch, groups with “EQUIPO 1, 2…” columns and members below. You’ll see a summary before anything changes.', 'Sube el directorio de la iglesia (.xlsx): una hoja por sucursal, grupos con columnas “EQUIPO 1, 2…” y los miembros debajo. Verás un resumen antes de cambiar nada.')}</p>
       <label class="btn" for="excel-file" style="cursor:pointer">${icon('people', 16)}${L('Choose Excel file…', 'Elegir archivo Excel…')}</label>
       <input type="file" id="excel-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-act="excelPick" hidden>
-      <p class="small" style="margin-top:8px">${L('Importing again with an updated Excel adds new teams and people and keeps goals already entered, codes, and anyone added in the app.', 'Importar de nuevo un Excel actualizado agrega equipos y personas nuevas y conserva las metas ya anotadas, los códigos y a quien se haya agregado en la app.')}</p>
+      <p class="small" style="margin-top:8px">${L('Importing again with an updated Excel adds new teams and people and keeps goals already entered and anyone added in the app.', 'Importar de nuevo un Excel actualizado agrega equipos y personas nuevas y conserva las metas ya anotadas y a quien se haya agregado en la app.')}</p>
     </div>
     <div class="card">
       <div class="h">${L('App code', 'Código de la app')}</div>
-      <p class="small">${L('Opens the region results, monthly reports, the teams overview and these settings. It doesn’t open team members.', 'Abre los resultados de la región, los reportes mensuales, el resumen de equipos y estos ajustes. No abre los miembros de los equipos.')}</p>
+      <p class="small">${L('Opens the monthly reports, the teams overview and these settings. Leaders don’t need it to use their checklist.', 'Abre los reportes mensuales, el resumen de equipos y estos ajustes. Los líderes no lo necesitan para usar su lista.')}</p>
       <form class="inline-form" data-form="mainCode"><input class="input num" id="mc-new" ${codeAttrs(8)} placeholder="${L('New code', 'Nuevo código')}" aria-label="${L('New app code', 'Nuevo código de la app')}"><input class="input num" id="mc-new2" ${codeAttrs(8)} placeholder="${L('Repeat it', 'Repítelo')}" aria-label="${L('Repeat the new app code', 'Repite el nuevo código')}"><button class="btn" type="submit">${L('Change', 'Cambiar')}</button></form>
       <p class="small" style="margin-top:8px">${L('4 to 8 digits. Everyone who uses the app code needs the new one.', 'De 4 a 8 dígitos. Todos los que usan el código de la app necesitarán el nuevo.')}</p>
     </div>
-  </div>
-  <div class="card">
-    <div class="row" style="flex-wrap:wrap"><div class="grow"><div class="h">${L('Group codes', 'Códigos de grupo')}</div>
-      <div class="small">${L('Each group has one code that opens all of its teams. Codes are stored scrambled, so they can only be replaced, not shown.', 'Cada grupo tiene un código que abre todos sus equipos. Los códigos se guardan cifrados: solo se pueden reemplazar, no mostrar.')}</div></div>
-      <button class="btn" data-act="generateCodes" ${missing ? '' : 'disabled'}>${L(`Create the ${missing} missing codes`, `Crear los ${missing} códigos que faltan`)}</button></div>
-    ${bs.map(b => { const gs = groupsOfBranch(b.id), ts = teamsOfBranch(b.id); if (!ts.length && !gs.length) return ''; return `<details class="codes-branch"><summary><b>${esc(b.name)}</b> <span class="muted">· ${gs.length} ${L('groups', 'grupos')} · ${ts.length} ${L('teams', 'equipos')}</span></summary>
-      ${gs.map(g => codeRow('group', g.id, g.name, `${ts.filter(t => t.groupId === g.id).length} ${L('teams', 'equipos')}`, CODED_G.includes(g.id))).join('')}
-      ${ts.filter(t => !S.groups[t.groupId]).map(t => codeRow('team', t.id, teamName(t), '', CODED.includes(t.id))).join('')}
-    </details>`; }).join('')}
   </div>
   <div class="settings-grid">
     <div class="card">
@@ -460,7 +562,7 @@ function viewSettings() {
     </div>
     <div class="card">
       <div class="h">${L('Backup', 'Copia de seguridad')}</div>
-      <p class="small">${L('Download a copy of all reports, groups, teams and members. Keep it somewhere safe. Codes are not included.', 'Descarga una copia de todos los reportes, grupos, equipos y miembros. Guárdala en un lugar seguro. Los códigos no se incluyen.')}</p>
+      <p class="small">${L('Download a copy of all reports, groups, teams and members. Keep it somewhere safe.', 'Descarga una copia de todos los reportes, grupos, equipos y miembros. Guárdala en un lugar seguro.')}</p>
       <a class="btn ghost" href="/api/export" download>${L('Download backup', 'Descargar copia')}</a>
       <p class="small" style="margin-top:16px">${L('Restore replaces everything with the contents of a backup file.', 'Restaurar reemplaza todo con el contenido de una copia.')}</p>
       <label class="btn ghost" for="restore-file" style="cursor:pointer">${L('Restore from a backup…', 'Restaurar desde una copia…')}</label>
@@ -503,12 +605,11 @@ function sheet() {
     const t = { id: VIEW_TEAM, ...S.teams[VIEW_TEAM] };
     body = `<div class="row"><div class="h grow">${L('Team settings', 'Ajustes del equipo')}</div>${close}</div>
       ${field('ts-name', L('Team name (optional)', 'Nombre del equipo (opcional)'), `value="${esc(t.name)}" placeholder="${L('Team', 'Equipo')} ${t.num}" maxlength="120" autocomplete="off"`)}
-      ${isMain() ? field('ts-leader', L('Team leader', 'Líder del equipo'), `value="${esc(t.leader)}" maxlength="120" autocomplete="off"`)  : ''}
-      ${S.groups[t.groupId] ? field('ts-code', L('New code for the whole group (leave empty to keep it)', 'Nuevo código para todo el grupo (vacío para dejarlo igual)'), 'type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"') : ''}
+      ${field('ts-leader', L('Team leader', 'Líder del equipo'), `value="${esc(t.leader)}" maxlength="120" autocomplete="off"`)}
       <div class="small">${L('Attendance goal per month', 'Meta de asistencia por mes')}</div>
       <div class="seg">${[1, 2, 3, 4].map(n => `<button type="button" class="${(SHEET.att || t.attTarget || 4) === n ? 'on' : ''}" data-act="attTarget" data-n="${n}">${n}</button>`).join('')}</div>
       <div class="row" style="justify-content:space-between">
-        ${isMain() ? `<button class="btn ${CONFIRM === 't-' + t.id ? 'danger' : 'ghost'}" data-act="teamDelete">${CONFIRM === 't-' + t.id ? L('Tap again: removes the team and its members', 'Toca otra vez: quita el equipo y sus miembros') : L('Remove team', 'Quitar equipo')}</button>` : '<span></span>'}
+        <button class="btn ${CONFIRM === 't-' + t.id ? 'danger' : 'ghost'}" data-act="teamDelete">${CONFIRM === 't-' + t.id ? L('Tap again: removes the team and its members', 'Toca otra vez: quita el equipo y sus miembros') : L('Remove team', 'Quitar equipo')}</button>
         <button class="btn" data-act="teamSave">${icon('check', 14)}${L('Save', 'Guardar')}</button></div>`;
   } else if (SHEET.type === 'addTeam') {
     const bid = TEAMS_BRANCH || BRANCHES()[0]?.id, gs = groupsOfBranch(bid);
@@ -516,7 +617,7 @@ function sheet() {
       <div class="field"><label for="nt-group">${L('Group', 'Grupo')}</label><select class="sel" id="nt-group">${gs.map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}<option value="__new">${L('New group…', 'Grupo nuevo…')}</option></select></div>
       ${field('nt-newgroup', L('New group name (only for a new group)', 'Nombre del grupo nuevo (solo si es nuevo)'), 'maxlength="120" autocomplete="off" placeholder="Adultas · Nombre del líder"')}
       ${field('nt-leader', L('Team leader’s full name (optional)', 'Nombre completo del líder (opcional)'), 'maxlength="120" autocomplete="off"')}
-      <div class="small">${L('The team gets the next number in its group and opens with its group’s code. A new group gets its code in Settings.', 'El equipo recibe el siguiente número de su grupo y se abre con el código de su grupo. Un grupo nuevo recibe su código en Ajustes.')}</div>
+      <div class="small">${L('The team gets the next number in its group.', 'El equipo recibe el siguiente número de su grupo.')}</div>
       <div class="row" style="justify-content:flex-end"><button class="btn" data-act="teamAdd" ${BUSY ? 'disabled' : ''}>${L('Add team', 'Agregar equipo')}</button></div>`;
   }
   else if (SHEET.type === 'group') {
@@ -525,22 +626,10 @@ function sheet() {
       ${field('gs-name', L('Group name', 'Nombre del grupo'), `value="${esc(g.name)}" maxlength="120" autocomplete="off"`)}
       ${field('gs-leader', L('Group leader', 'Líder del grupo'), `value="${esc(g.leader)}" maxlength="120" autocomplete="off"`)}
       ${field('gs-fruit', L('Yearly fruit goal for the group', 'Meta anual de fruto del grupo'), `type="number" min="0" value="${+g.fruitGoal || 0}"`)}
-      ${field('gs-code', L('New group code (leave empty to keep it)', 'Nuevo código del grupo (vacío para dejarlo igual)'), 'type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"')}
       <label class="check"><input type="checkbox" id="gs-future" ${g.future ? 'checked' : ''}>${L('Future group (planned, not yet open)', 'Futuro grupo (planificado, aún no abierto)')}</label>
       <div class="row" style="justify-content:space-between">
         <button class="btn ${CONFIRM === 'g-' + g.id ? 'danger' : 'ghost'}" data-act="groupDelete">${CONFIRM === 'g-' + g.id ? L('Tap again: removes its teams and members', 'Toca otra vez: quita sus equipos y miembros') : L('Remove group', 'Quitar grupo')}</button>
         <button class="btn" data-act="groupSave">${icon('check', 14)}${L('Save', 'Guardar')}</button></div>`;
-  } else if (SHEET.type === 'codes') {
-    const rows = SHEET.codes.map(c => c.kind === 'group'
-      ? { branch: S.branches[S.groups[c.id]?.branchId]?.name || '', what: S.groups[c.id]?.name || '', code: c.code, order: `${branchOrder(S.groups[c.id]?.branchId)}-${groupOrder(c.id)}-0` }
-      : { branch: S.branches[S.teams[c.id]?.branchId]?.name || '', what: `${groupName(S.teams[c.id] || {})} · ${teamName(S.teams[c.id] || {})}`, code: c.code, order: `${branchOrder(S.teams[c.id]?.branchId)}-${groupOrder(S.teams[c.id]?.groupId)}-${S.teams[c.id]?.num || 0}` })
-      .sort((a, b) => a.order.localeCompare(b.order, undefined, { numeric: true }));
-    body = `<div class="row"><div class="h grow">${L('New codes', 'Códigos nuevos')}</div>${close}</div>
-      <p class="small" style="margin:0"><b>${L('Write these down or copy them now: they can’t be shown again.', 'Anótalos o cópialos ahora: no se pueden volver a mostrar.')}</b> ${L('Share each group’s code with its group leader and team leaders.', 'Comparte el código de cada grupo con su líder de grupo y sus líderes de equipo.')}</p>
-      <div class="tablewrap" style="max-height:50vh;overflow:auto"><table><thead><tr><th>${L('Branch', 'Sucursal')}</th><th>${L('Group', 'Grupo')}</th><th class="c">${L('Code', 'Código')}</th></tr></thead>
-      <tbody>${rows.map(r => `<tr><td>${esc(r.branch)}</td><td>${esc(r.what)}</td><td class="c"><b class="num" style="font-size:16px">${esc(r.code)}</b></td></tr>`).join('')}</tbody></table></div>
-      <div class="row" style="justify-content:flex-end"><button class="btn ghost" data-act="copyCodes">${L('Copy list', 'Copiar lista')}</button><button class="btn" data-act="close">${L('Done', 'Listo')}</button></div>
-      <textarea id="codes-text" class="input" rows="3" readonly style="font-size:12px">${esc(rows.map(r => `${r.branch}\t${r.what}\t${r.code}`).join('\n'))}</textarea>`;
   } else if (SHEET.type === 'import') {
     const p = SHEET.preview;
     body = `<div class="row"><div class="h grow">${L('Import from Excel', 'Importar desde Excel')}</div>${close}</div>
@@ -549,7 +638,7 @@ function sheet() {
       <tbody>${p.summary.map(b => `<tr><td>${esc(b.name)}</td><td class="c num">${b.groups}</td><td class="c num">${b.teams}</td><td class="c num">${b.members}</td></tr>`).join('')}</tbody></table></div>
       ${p.skipped?.length ? `<p class="small" style="margin:0">${L('Sheets without teams (not imported):', 'Hojas sin equipos (no se importan):')} ${esc(p.skipped.join(', '))}</p>` : ''}
       ${p.warnings?.length ? `<div class="banner" style="background:var(--warn-soft);display:block"><b>${L('Check in the Excel', 'Revisar en el Excel')}</b><ul class="small" style="margin:6px 0 0;padding-left:18px">${p.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
-      <p class="small" style="margin:0">${L('“Add and update” keeps everything already in the app (goals, codes, people added here) and adds what’s new. “Replace” first removes all groups, teams, members and their codes.', '“Agregar y actualizar” conserva todo lo que ya está en la app (metas, códigos, personas agregadas aquí) y agrega lo nuevo. “Reemplazar” primero quita todos los grupos, equipos, miembros y sus códigos.')}</p>
+      <p class="small" style="margin:0">${L('“Add and update” keeps everything already in the app (goals, people added here) and adds what’s new. “Replace” first removes all groups, teams and members.', '“Agregar y actualizar” conserva todo lo que ya está en la app (metas, personas agregadas aquí) y agrega lo nuevo. “Reemplazar” primero quita todos los grupos, equipos y miembros.')}</p>
       <div class="row" style="justify-content:space-between;flex-wrap:wrap">
         <button class="btn ${CONFIRM === 'replace' ? 'danger' : 'ghost'}" data-act="importApply" data-mode="replace" ${BUSY ? 'disabled' : ''}>${CONFIRM === 'replace' ? L('Tap again to replace everything', 'Toca otra vez para reemplazar todo') : L('Replace', 'Reemplazar')}</button>
         <button class="btn" data-act="importApply" data-mode="merge" ${BUSY ? 'disabled' : ''}>${L('Add and update', 'Agregar y actualizar')}</button></div>`;
@@ -566,21 +655,21 @@ function render() {
   const a = document.activeElement, focusId = a && a.id, selStart = a && 'selectionStart' in a ? a.selectionStart : null;
   // Keep what's typed in open forms across re-renders
   const typed = {};
-  app.querySelectorAll('.sheet input[id], .sheet textarea[id], .auth input[id]').forEach(el => { if (el.type !== 'checkbox' && el.type !== 'file' && el.id !== 'code-in') typed[el.id] = el.value; });
+  app.querySelectorAll('.sheet input[id], .sheet textarea[id], main input[id]:not([data-act])').forEach(el => { if (el.type !== 'checkbox' && el.type !== 'file' && el.id !== 'code-in') typed[el.id] = el.value; });
   if (SCREEN === 'loading') app.innerHTML = `<div class="auth"><div class="small">${L('Loading…', 'Cargando…')}</div></div>`;
-  else if (SCREEN === 'login') app.innerHTML = screenLogin();
   else {
     readHash();
-    let body;
-    if (VIEW === 'report' && isMain()) body = viewReport();
-    else if (VIEW === 'teams' && isMain()) body = viewTeams();
-    else if (VIEW === 'settings' && isMain()) body = viewSettings();
-    else if (VIEW === 'team') body = viewTeam();
-    else body = viewRegion();
-    app.innerHTML = `${topBar()}<main class="wrap">${body}</main><footer class="wrap">Church Status · ${L('Santiago Region', 'Región Santiago')}</footer>${sheet()}`;
+    if (isMain()) {
+      const body = VIEW === 'report' ? viewReport() : VIEW === 'teams' ? viewTeams() : VIEW === 'settings' ? viewSettings() : VIEW === 'team' ? viewTeam() : viewRegion();
+      app.innerHTML = `${topBar()}<main class="wrap">${body}</main><footer class="wrap">Church Status · ${L('Santiago Region', 'Región Santiago')}</footer>${sheet()}`;
+    } else {
+      const body = VIEW === 'team' ? viewChecklist() : VIEW === 'branch' ? viewBranchPick(VIEW_ID) : VIEW === 'group' ? viewGroupPick(VIEW_ID)
+        : VIEW === 'region' ? viewRegion() : VIEW === 'admin' ? back('#home', L('Back', 'Atrás')) + viewAdmin() : viewHome();
+      app.innerHTML = `${leadersBar()}<main class="${VIEW === 'region' ? 'wrap' : 'lwrap leader'}">${body}</main>${VIEW === 'home' || VIEW === 'branch' || VIEW === 'group' ? leadersFoot() : ''}`;
+    }
   }
   for (const [id, v] of Object.entries(typed)) { const el = document.getElementById(id); if (el && el.value !== v) el.value = v; }
-  if (focusId && focusId !== 'code-in') { const el = document.getElementById(focusId); if (el) { el.focus(); try { if (selStart != null) el.setSelectionRange(selStart, selStart); } catch (e) {} } }
+  if (focusId && focusId !== 'code-in') { const el = document.getElementById(focusId); if (el) { el.focus({ preventScroll: true }); try { if (selStart != null) el.setSelectionRange(selStart, selStart); } catch (e) {} } }
 }
 
 /* =====================================================================
@@ -588,17 +677,13 @@ function render() {
    ===================================================================== */
 const app = document.getElementById('app');
 
-async function enterCode(form, teamId) {
-  const code = CODE_IN;
-  if (code.length < 4) return;
+async function enterCode() {
+  if (CODE_IN.length < 4) return;
   BUSY = true; AUTH_ERR = ''; render();
   try {
-    const out = form === 'login'
-      ? await api('POST', '/api/login', { code })
-      : await api('POST', '/api/unlock', { teamId, code });
-    ACCESS = out.access; CODE_IN = ''; BUSY = false;
-    if (form === 'login') { await enterApp(); return; }
-    await loadData(); TEAM_MONTH = CURRENT_MONTH; render();
+    await api('POST', '/api/login', { code: CODE_IN });
+    CODE_IN = ''; BUSY = false; location.hash = 'region';
+    await refresh(); startLive();
   } catch (x) { AUTH_ERR = x.message; CODE_IN = ''; BUSY = false; render(); }
 }
 
@@ -610,12 +695,14 @@ app.addEventListener('click', async e => {
   if (!['memberDelete', 'teamDelete', 'branchDelete', 'groupDelete', 'importApply', 'loadExample', 'startEmpty'].includes(act)) CONFIRM = null;
   switch (act) {
     case 'lang': LANG = el.dataset.l; try { localStorage.setItem('cs-lang', LANG); } catch (x) {} break;
-    case 'logout': try { await api('POST', '/api/logout', {}); } catch (x) {} stopLive(); ACCESS = null; CODE_IN = ''; AUTH_ERR = ''; SCREEN = 'login'; history.replaceState(null, '', location.pathname); break;
+    case 'logout':
+      try { await api('POST', '/api/logout', {}); } catch (x) { toast(x.message); return; }
+      SHEET = null; CODE_IN = ''; AUTH_ERR = ''; location.hash = 'home'; await refresh(); startLive(); return;
     case 'pinKey': if (CODE_IN.length < 8) CODE_IN += el.dataset.k; AUTH_ERR = ''; break;
     case 'pinDel': CODE_IN = CODE_IN.slice(0, -1); AUTH_ERR = ''; break;
     case 'period': PERIOD = el.dataset.p; break;
     case 'openReport': REPORT = { branch: el.dataset.b, month: CURRENT_MONTH, draft: {} }; location.hash = 'report'; return;
-    case 'openTeam': TEAM_MONTH = CURRENT_MONTH; CODE_IN = ''; AUTH_ERR = ''; location.hash = 'team-' + el.dataset.t; return;
+    case 'openTeam': TEAM_MONTH = CURRENT_MONTH; location.hash = 'team-' + el.dataset.t; return;
     case 'pickBranch': REPORT = { branch: el.dataset.b, month: REPORT.month, draft: {} }; break;
     case 'resetDraft': REPORT.draft = {}; break;
     case 'saveReport': {
@@ -632,6 +719,18 @@ app.addEventListener('click', async e => {
     }
     case 'monthPrev': TEAM_MONTH = shiftMonth(TEAM_MONTH, -1); break;
     case 'monthNext': if (TEAM_MONTH < CURRENT_MONTH) TEAM_MONTH = shiftMonth(TEAM_MONTH, 1); break;
+    case 'monthNow': TEAM_MONTH = CURRENT_MONTH; break;
+    case 'check': {
+      const { m: id, k } = el.dataset, n = +el.dataset.n, m = S.members[id]; if (!m) return;
+      const g = GOALS().find(x => x.k === k), v = mval(m, k, TEAM_MONTH), tg = goalTarget(S.teams[m.teamId], g);
+      // Tapping the last checked box takes it away; any other box sets that number of times.
+      const next = Math.min(v, tg) === n ? n - 1 : n;
+      SAVE_STATE = '';
+      save('members', id, { months: { [TEAM_MONTH]: { [k]: next } } }, 'update', `${first(m.name)}: ${g.name}${tg > 1 ? ` ${next} ${L('of', 'de')} ${tg}` : next ? ' ✓' : ` (${L('removed', 'quitado')})`}`);
+      return;
+    }
+    case 'addOpen': ADDING = true; render(); document.getElementById('new-member').focus(); return;
+    case 'addCancel': ADDING = false; document.getElementById('new-member').value = ''; break;
     case 'goalOpen': SHEET = { type: 'goal', m: el.dataset.m, k: el.dataset.k }; break;
     case 'goalSet': if (SHEET) save('members', SHEET.m, { months: { [TEAM_MONTH]: { [SHEET.k]: +el.dataset.v } } }); return;
     case 'goalStep': { const ks = GOALS().map(g => g.k), i = ks.indexOf(SHEET.k); SHEET = { ...SHEET, k: ks[(i + +el.dataset.d + ks.length) % ks.length] }; break; }
@@ -649,33 +748,25 @@ app.addEventListener('click', async e => {
     case 'teamSettings': SHEET = { type: 'team' }; break;
     case 'attTarget': SHEET = { ...SHEET, att: +el.dataset.n }; break;
     case 'teamSave': {
-      const code = val('ts-code');
-      if (code && !/^\d{4,8}$/.test(code)) { toast(L('The code needs 4 to 8 digits.', 'El código necesita de 4 a 8 dígitos.')); return; }
       const patch = { name: val('ts-name') };
       if (SHEET.att) patch.attTarget = SHEET.att;
-      if (isMain() && val('ts-leader')) patch.leader = val('ts-leader');
+      patch.leader = val('ts-leader');
       const id = VIEW_TEAM;
-      if (code) {
-        const gid = S.teams[id]?.groupId;
-        try { await api('POST', `/api/codes/group/${encodeURIComponent(gid)}`, { code }); if (!CODED_G.includes(gid)) CODED_G.push(gid); }
-        catch (x) { toast(x.message); return; }
-      }
       SHEET = null;
-      if (await save('teams', id, patch)) toast(code ? L('Saved. Share the new group code with the whole group.', 'Guardado. Comparte el nuevo código con todo el grupo.') : L('Team saved.', 'Equipo guardado.'));
+      if (await save('teams', id, patch)) toast(L('Team saved.', 'Equipo guardado.'));
       return;
     }
     case 'teamDelete': {
       const key = 't-' + VIEW_TEAM;
       if (CONFIRM !== key) { CONFIRM = key; break; }
       const id = VIEW_TEAM; SHEET = null; CONFIRM = null; location.hash = 'teams';
-      if (await save('teams', id, null, 'delete')) { for (const [mid, m] of Object.entries(S.members)) if (m.teamId === id) delete S.members[mid]; toast(L('Team removed.', 'Equipo quitado.')); }
+      if (await save('teams', id, null, 'delete')) { await refresh(); toast(L('Team removed.', 'Equipo quitado.')); }
       return;
     }
     case 'addTeamOpen': SHEET = { type: 'addTeam' }; break;
     case 'teamAdd': {
-      const leader = val('nt-leader'), code = '', bid = TEAMS_BRANCH || BRANCHES()[0]?.id;
+      const leader = val('nt-leader'), bid = TEAMS_BRANCH || BRANCHES()[0]?.id;
       let groupId = document.getElementById('nt-group')?.value || '__new';
-      if (code && !/^\d{4,8}$/.test(code)) { toast(L('The code needs 4 to 8 digits.', 'El código necesita de 4 a 8 dígitos.')); return; }
       if (groupId === '__new' && !val('nt-newgroup')) { toast(L('Write the new group’s name.', 'Escribe el nombre del grupo nuevo.')); return; }
       BUSY = true; render();
       if (groupId === '__new') {
@@ -685,43 +776,23 @@ app.addEventListener('click', async e => {
       }
       const num = TEAMS().filter(t => t.groupId === groupId).reduce((a, t) => Math.max(a, t.num || 0), 0) + 1, id = uid('t');
       const ok = await save('teams', id, { branchId: bid, groupId, name: '', num, note: '', leader, fruitGoal: 0, attTarget: 4, fruit: {} }, 'set');
-      if (ok && code) {
-        try { await api('POST', `/api/codes/team/${encodeURIComponent(id)}`, { code }); CODED.push(id); toast(L('Team added. Share its code with the team leader.', 'Equipo agregado. Comparte su código con el líder del equipo.')); }
-        catch (x) { toast(L(`Team added, but the code wasn’t saved: ${x.message} Set it in Settings.`, `Equipo agregado, pero el código no se guardó: ${x.message} Ponlo en Ajustes.`)); }
-      } else if (ok) toast(L(`Team ${num} added.`, `Equipo ${num} agregado.`));
+      if (ok) toast(L(`Team ${num} added.`, `Equipo ${num} agregado.`));
       BUSY = false; SHEET = null; render(); return;
     }
     case 'pickTeamsBranch': TEAMS_BRANCH = el.dataset.b; break;
     case 'groupSettings': SHEET = { type: 'group', g: el.dataset.g }; break;
     case 'groupSave': {
-      const id = SHEET.g, code = val('gs-code'), name = val('gs-name');
+      const id = SHEET.g, name = val('gs-name');
       if (!name) { toast(L('Write the group’s name.', 'Escribe el nombre del grupo.')); return; }
-      if (code && !/^\d{4,8}$/.test(code)) { toast(L('The code needs 4 to 8 digits.', 'El código necesita de 4 a 8 dígitos.')); return; }
-      if (code) {
-        try { await api('POST', `/api/codes/group/${encodeURIComponent(id)}`, { code }); if (!CODED_G.includes(id)) CODED_G.push(id); }
-        catch (x) { toast(x.message); return; }
-      }
       SHEET = null;
-      if (await save('groups', id, { name, leader: val('gs-leader'), fruitGoal: Math.max(0, Math.round(+val('gs-fruit') || 0)), future: !!document.getElementById('gs-future')?.checked })) toast(code ? L('Group saved. Share the new code with the group leader.', 'Grupo guardado. Comparte el nuevo código con el líder del grupo.') : L('Group saved.', 'Grupo guardado.'));
+      if (await save('groups', id, { name, leader: val('gs-leader'), fruitGoal: Math.max(0, Math.round(+val('gs-fruit') || 0)), future: !!document.getElementById('gs-future')?.checked })) toast(L('Group saved.', 'Grupo guardado.'));
       return;
     }
     case 'groupDelete': {
       const key = 'g-' + SHEET.g;
       if (CONFIRM !== key) { CONFIRM = key; break; }
       const id = SHEET.g; SHEET = null; CONFIRM = null;
-      if (await save('groups', id, null, 'delete')) { await loadData(); toast(L('Group removed.', 'Grupo quitado.')); }
-      return;
-    }
-    case 'generateCodes': {
-      BUSY = true; render();
-      try { const out = await api('POST', '/api/codes/generate', {}); await loadData(); SHEET = { type: 'codes', codes: out.codes }; }
-      catch (x) { toast(x.message); }
-      BUSY = false; break;
-    }
-    case 'copyCodes': {
-      const ta = document.getElementById('codes-text');
-      try { await navigator.clipboard.writeText(ta.value); toast(L('Copied. Paste it into a document or message.', 'Copiado. Pégalo en un documento o mensaje.')); }
-      catch (x) { ta.select(); toast(L('Select the text below and copy it.', 'Selecciona el texto de abajo y cópialo.')); }
+      if (await save('groups', id, null, 'delete')) { await refresh(); toast(L('Group removed.', 'Grupo quitado.')); }
       return;
     }
     case 'importApply': {
@@ -730,7 +801,7 @@ app.addEventListener('click', async e => {
       CONFIRM = null; BUSY = true; render();
       try {
         const out = await api('POST', '/api/import-excel', { file: SHEET.file, mode });
-        await loadData(); SHEET = null;
+        await refresh(); SHEET = null;
         const st = out.stats;
         toast(L(`Imported: ${st.groupsAdded} groups, ${st.teamsAdded} teams and ${st.membersAdded} people added.`, `Importado: ${st.groupsAdded} grupos, ${st.teamsAdded} equipos y ${st.membersAdded} personas agregadas.`));
         location.hash = 'teams';
@@ -747,7 +818,7 @@ app.addEventListener('click', async e => {
       const key = act === 'loadExample' ? 'example' : 'empty';
       if (CONFIRM !== key) { CONFIRM = key; break; }
       CONFIRM = null;
-      try { await api('POST', '/api/example', { empty: key === 'empty' }); await loadData(); toast(key === 'empty' ? L('Everything was erased.', 'Se borró todo.') : L('Example data loaded.', 'Datos de ejemplo cargados.')); }
+      try { await api('POST', '/api/example', { empty: key === 'empty' }); await refresh(); toast(key === 'empty' ? L('Everything was erased.', 'Se borró todo.') : L('Example data loaded.', 'Datos de ejemplo cargados.')); }
       catch (x) { toast(x.message); }
       break;
     }
@@ -785,7 +856,7 @@ app.addEventListener('change', async e => {
     try {
       const data = JSON.parse(await file.text());
       await api('POST', '/api/import', { branches: data.branches, groups: data.groups || {}, teams: data.teams, members: data.members });
-      await loadData(); render(); toast(L('Backup restored.', 'Copia restaurada.'));
+      await refresh(); toast(L('Backup restored.', 'Copia restaurada.'));
     } catch (x) { toast(x instanceof SyntaxError ? L('That file isn’t a Church Status backup.', 'Ese archivo no es una copia de Church Status.') : x.message); }
     el.value = '';
   }
@@ -804,16 +875,17 @@ app.addEventListener('input', e => {
 app.addEventListener('submit', async e => {
   e.preventDefault();
   const form = e.target.dataset.form;
-  if (form === 'login' || form === 'unlock') {
+  if (form === 'login') {
     const inp = document.getElementById('code-in');
     if (inp) CODE_IN = inp.value.replace(/\D/g, '').slice(0, 8);
-    return enterCode(form, e.target.dataset.t);
+    return enterCode();
   }
   if (form === 'addMember') {
     const inp = document.getElementById('new-member'), name = inp.value.trim();
     if (!name) { toast(L('Enter the member’s name.', 'Escribe el nombre del miembro.')); return; }
-    inp.value = '';
-    if (await save('members', uid('m'), { teamId: VIEW_TEAM, name, phone: '', notes: '', months: {} }, 'set')) toast(L(`${name} added.`, `${name} agregado.`));
+    if (teamMembers(VIEW_TEAM).some(m => m.name.toLowerCase() === name.toLowerCase())) { toast(L('That person is already on the list.', 'Esa persona ya está en la lista.')); return; }
+    inp.value = ''; ADDING = false; SAVE_STATE = '';
+    if (await save('members', uid('m'), { teamId: VIEW_TEAM, name, months: {} }, 'set')) toast(L(`${name} added.`, `${name} se agregó a la lista.`));
   }
   if (form === 'addBranch') {
     const inp = document.getElementById('new-branch'), name = inp.value.trim();
@@ -830,37 +902,37 @@ app.addEventListener('submit', async e => {
     try { await api('POST', '/api/codes/main', { code: a }); document.getElementById('mc-new').value = ''; document.getElementById('mc-new2').value = ''; toast(L('App code changed.', 'Código de la app cambiado.')); }
     catch (x) { toast(x.message); }
   }
-  if (form === 'teamCode' || form === 'groupCode') {
-    const kind = form === 'teamCode' ? 'team' : 'group', id = e.target.dataset.id, inp = document.getElementById(`${kind}c-${id}`), code = inp.value.trim();
-    if (!/^\d{4,8}$/.test(code)) { toast(L('The code needs 4 to 8 digits.', 'El código necesita de 4 a 8 dígitos.')); return; }
-    try {
-      await api('POST', `/api/codes/${kind}/${encodeURIComponent(id)}`, { code }); inp.value = '';
-      const list = kind === 'team' ? CODED : CODED_G; if (!list.includes(id)) list.push(id);
-      render(); toast(L('Code saved. Share it with the leader.', 'Código guardado. Compártelo con el líder.'));
-    } catch (x) { toast(x.message); }
-  }
 });
 app.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-act]')) { e.preventDefault(); e.target.click(); }
   if (e.key === 'Escape' && SHEET) { SHEET = null; render(); }
 });
-window.addEventListener('hashchange', () => { SHEET = null; CODE_IN = ''; AUTH_ERR = ''; render(); });
+window.addEventListener('hashchange', () => {
+  SHEET = null; CODE_IN = ''; AUTH_ERR = ''; ADDING = false; SAVE_STATE = ''; TEAM_MONTH = CURRENT_MONTH;
+  render(); window.scrollTo(0, 0);
+  if (VIEW === 'team' && !isMain() && S.teams[VIEW_TEAM]) remember(VIEW_TEAM);
+});
+// Coming back to the app: catch up, and start over if a new month began while it was open.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || SCREEN !== 'app') return;
+  if (monthKey(new Date()) !== CURRENT_MONTH) location.reload();
+  else if (!ES || ES.readyState !== EventSource.OPEN) startLive();
+  else refresh();
+});
 
 /* =====================================================================
    START
    ===================================================================== */
-async function enterApp() {
-  SCREEN = 'loading'; render();
-  await loadData();
-  SCREEN = 'app';
-  if (!location.hash) location.hash = isMain() ? 'region' : 'team-' + (openTeams()[0]?.id || '');
-  startLive(); render();
-}
 (async () => {
   try {
-    await api('GET', '/api/status');
-    try { ACCESS = (await api('GET', '/api/me')).access; } catch (e) { SCREEN = 'login'; render(); return; }
-    await enterApp();
+    const d = await api('GET', '/api/data');
+    ACCESS = d.access;
+    for (const col of Object.keys(S)) S[col] = d[col];
+    SCREEN = 'app';
+    const mine = remembered();
+    if (!location.hash && !isMain() && S.teams[mine]) history.replaceState(null, '', `#team-${mine}`);
+    render(); startLive();
+    if (VIEW === 'team' && !isMain() && S.teams[VIEW_TEAM]) remember(VIEW_TEAM);
   } catch (e) {
     document.getElementById('app').innerHTML = `<div class="auth"><div class="card"><div class="h">${L('Can’t reach the Church Status server', 'No se puede conectar con el servidor de Church Status')}</div><div class="small">${esc(e.message)}</div><a class="btn" href="/">${L('Try again', 'Intentar de nuevo')}</a></div></div>`;
   }

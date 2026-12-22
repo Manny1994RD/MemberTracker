@@ -153,9 +153,6 @@ footer.wrap { padding-block: 0 40px; color: var(--muted); font-size: 12.5px; }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; }
 .check input { margin-top: 3px; }
 .err { color: var(--bad); font-size: 13px; min-height: 1em; }
-.usermenu { display: flex; align-items: center; gap: 8px; }
-.usermenu .who-me { font-weight: 600; font-size: 13px; line-height: 1.2; text-align: right; }
-.usermenu .who-me small { display: block; font-weight: 500; color: var(--muted); }
 .monthnav { display: inline-flex; align-items: center; gap: 6px; }
 .monthnav button { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-size: 16px; }
 .monthnav button:disabled { opacity: .4; cursor: default; }
@@ -166,8 +163,7 @@ footer.wrap { padding-block: 0 40px; color: var(--muted); font-size: 12.5px; }
 @media (max-width: 640px) {
   .top { position: static; }
   .top .wrap { gap: 10px; }
-  .usermenu .who-me { display: none; }
-  .live { order: -1; }
+    .live { order: -1; }
 }
 
 /* PIN keypad */
@@ -201,7 +197,73 @@ footer.wrap { padding-block: 0 40px; color: var(--muted); font-size: 12.5px; }
   .sheet { border-radius: 16px 16px 12px 12px; }
 }
 
-/* Codes grouped by branch in Settings */
-details.codes-branch { border-top: 1px solid var(--line); padding: 8px 0; }
-details.codes-branch summary { cursor: pointer; padding: 6px 0; }
-details.codes-branch .list-row:first-of-type { border-top: 1px solid var(--line); }
+/* =====================================================================
+   Leaders' screens: big text, big buttons, one column. Sizes are in rem so
+   they also grow with the phone's own text-size setting.
+   ===================================================================== */
+.lwrap { max-width: 42rem; margin: 0 auto; padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
+.ltop { background: var(--surface); border-bottom: 1px solid var(--line); padding-top: env(safe-area-inset-top, 0px); }
+.ltop .lwrap { display: flex; justify-content: space-between; align-items: center; min-height: 64px; }
+.ltop .brand { color: inherit; text-decoration: none; font-size: 1.125rem; min-height: 48px; }
+.ltop .seg button { min-width: 48px; min-height: 48px; font-size: 1rem; }
+main.leader { font-size: 1.125rem; padding-block: 18px 40px; display: flex; flex-direction: column; gap: 16px; }
+.leader button, .leader a { touch-action: manipulation; }
+.leader h1 { margin: 0; font-size: 1.75rem; line-height: 1.2; text-wrap: balance; }
+.leader p { margin: 0; }
+.leader .lhint { color: #475569; }
+.leader .auth { min-height: 0; padding: 0; }
+.leader .auth .small { font-size: 1rem; }
+.lback { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 20px 0 16px; border: 2px solid #94a3b8; border-radius: 14px; background: var(--surface); color: var(--ink); font-size: 1.125rem; font-weight: 600; text-decoration: none; }
+.lback span { font-size: 1.75rem; line-height: 1; margin-top: -4px; }
+.lpicks { display: flex; flex-direction: column; gap: 12px; }
+.lpick { display: flex; align-items: center; gap: 14px; min-height: 84px; padding: 14px 16px; background: var(--surface); border: 2px solid #cbd5e1; border-radius: 16px; color: var(--ink); text-decoration: none; }
+.lpick .ic { width: 52px; height: 52px; border-radius: 12px; }
+.lpick b { display: block; font-size: 1.3125rem; line-height: 1.25; overflow-wrap: anywhere; }
+.lpick .grow span { display: block; color: #475569; font-size: 1.0625rem; margin-top: 2px; }
+.lpick > i { font-style: normal; font-size: 2rem; line-height: 1; color: var(--accent); }
+.lpick:active, .lback:active { background: var(--accent-soft); border-color: var(--accent); }
+.lcard { background: var(--surface); border: 1px solid #cbd5e1; border-radius: 16px; padding: 0 14px 8px; }
+.lempty { padding: 32px 18px; display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
+.lhead .lhint { margin-top: 4px; }
+.lmonth { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface); border: 1px solid #cbd5e1; border-radius: 16px; padding: 8px; }
+.lmonth b { font-size: 1.3125rem; text-align: center; }
+.lmonth button, .lcount button { width: 56px; height: 56px; flex-shrink: 0; border-radius: 12px; border: 2px solid #94a3b8; background: var(--surface); font-size: 1.75rem; font-weight: 600; line-height: 1; }
+.lmonth button:disabled, .lcount button:disabled { opacity: .3; cursor: default; }
+.lpast { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: var(--warn-soft); border: 2px solid var(--warn-bar); border-radius: 16px; padding: 12px 14px; font-weight: 600; }
+main.leader:has(.lsave) { padding-bottom: 110px; }
+.lsum b { display: inline-block; margin-top: 6px; }
+.lpeople { display: flex; flex-direction: column; gap: 18px; }
+/* The name stays on screen while its boxes are being checked. */
+.lcard h2 { margin: 0; font-size: 1.375rem; line-height: 1.25; }
+.lpeople h2 { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--accent-soft); margin: 0 -14px; padding: 12px 14px; border-radius: 15px 15px 0 0; border-bottom: 1px solid #cbd5e1; overflow-wrap: anywhere; }
+.lpeople h2 small { font-size: 1rem; font-weight: 500; color: #475569; }
+.lpeople h2 em { font-style: normal; font-size: 1.0625rem; white-space: nowrap; color: #475569; }
+.lpeople h2 em.ok { color: #15803d; }
+.lrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+h2 + .lrow { border-top: 0; }
+.lname { font-weight: 500; flex: 1 1 6rem; }
+.lboxes { display: flex; gap: 6px; margin-left: auto; }
+.lbox { border: 0; background: none; padding: 0; border-radius: 12px; min-width: 48px; min-height: 48px; }
+.lrow.one .lbox { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; font-weight: 500; }
+.lbox i { flex-shrink: 0; width: 48px; height: 48px; display: grid; place-items: center; border: 2px solid #64748b; border-radius: 12px; background: var(--surface); color: #475569; font-style: normal; font-size: 1.1875rem; font-weight: 600; }
+.lbox.on i { background: #15803d; border-color: #15803d; color: #fff; font-size: 1.625rem; font-weight: 700; }
+.lrow.done { color: #15803d; }
+.lfruit { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px; }
+.lfruit .grow { flex: 1 1 12rem; }
+.lfruit p { color: #475569; }
+.lcount { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.lcount b { min-width: 2.5rem; text-align: center; font-size: 1.75rem; font-variant-numeric: tabular-nums; }
+.lbtn { display: inline-flex; align-items: center; justify-content: center; min-height: 56px; padding: 8px 20px; border: 2px solid var(--accent); border-radius: 14px; background: var(--accent); color: var(--accent-ink); font-size: 1.125rem; font-weight: 600; text-decoration: none; }
+.lbtn.ghost { background: var(--surface); color: var(--accent); }
+.lbtn.wide { width: 100%; }
+.ladd { padding: 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+.ladd label { font-weight: 600; }
+.ladd .input { min-height: 56px; border: 2px solid #64748b; border-radius: 12px; font-size: 1.25rem; }
+.lsave { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; text-align: center; padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px)); background: #e2e8f0; color: var(--ink); font-size: 1.0625rem; font-weight: 600; }
+.lsave.ok { background: #15803d; color: #fff; }
+.lsave.wait { background: #fde68a; }
+.lsave.bad { background: #be123c; color: #fff; }
+.leader ~ .lfoot { border-top: 1px solid var(--line); }
+.lfoot .lwrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 20px; padding-block: 12px 28px; }
+.lfoot a { color: #475569; font-size: 1rem; min-height: 48px; display: inline-flex; align-items: center; }
+#toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); font-size: 1rem; width: max-content; max-width: calc(100vw - 32px); }

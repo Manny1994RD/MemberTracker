@@ -2,10 +2,10 @@
 // Church Status server: JSON API, live updates (Server-Sent Events) and the web app.
 // No outside packages: Node's built-in HTTP server, crypto and SQLite.
 //
-// Access works with codes, not personal accounts:
-//   - The app code (default 1925) opens the region results, monthly reports, the teams overview and settings.
-//   - Each team has its own code, and each group a code that opens all of its teams.
-//     A team's members and adjustments open only with the team's or its group's code.
+// Who can do what:
+//   - Anyone who opens the app (no code): sees the teams, checks off members' monthly goals, adds a
+//     person to a team and counts the team's fruit. Phone numbers and notes are never sent to them.
+//   - The app code (default 1925): everything else — reports, settings, imports, editing and removing.
 process.removeAllListeners('warning');
 process.on('warning', w => { if (w.name !== 'ExperimentalWarning') console.warn(w); });
 
@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { openDatabase } = require('./db');
-const { COLS, ID, BadRequest, clean, merge, denyReason, teamStats, emptyData, exampleData, isPlainObject } = require('./data');
+const { COLS, ID, BadRequest, clean, merge, denyReason, forViewer, emptyData, exampleData, isPlainObject } = require('./data');
 const { translate } = require('./i18n');
 const { readXlsx, parseDirectory, norm } = require('./excel');
 
@@ -26,7 +26,6 @@ const CODE = { min: 4, max: 8 };
 
 /* ---------------- helpers ---------------- */
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
-const monthKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 function checkCode(code) {
@@ -76,46 +75,29 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   const attempts = new Map();
   let failedAll = { n: 0, reset: Date.now() + 15 * 60e3 };
 
-  // Codes are stored as a keyed hash (HMAC-SHA256 with a random secret kept in the database).
+  // The app code is stored as a keyed hash (HMAC-SHA256 with a random secret kept in the database).
   let secret = db.getSetting('code_secret');
   if (!secret) { secret = crypto.randomBytes(32).toString('hex'); db.putSetting('code_secret', secret); }
   const codeHash = code => crypto.createHmac('sha256', secret).update(String(code)).digest('hex');
   if (!db.getSetting('main_code')) { checkCode(mainCode); db.putSetting('main_code', codeHash(mainCode)); }
   if (db.isEmpty() && !db.getSetting('seeded')) { seed(emptyData()); db.putSetting('seeded', '1'); }
 
-  // Team codes are stored under the team id, group codes under "g:<group id>".
-  function codeInUse(code, exceptKey) {
-    const h = codeHash(code);
-    if (h === db.getSetting('main_code')) return true;
-    const k = db.teamByCode(h);
-    return !!k && k !== exceptKey;
-  }
-  function opener(s) {
-    const teams = db.docs('teams');
-    return teamId => s.teams.includes(teamId) || (!!teams[teamId] && s.groups.includes(teams[teamId].groupId));
-  }
-
   /* sessions */
   function getSession(req) {
     const token = parseCookies(req.headers.cookie)[COOKIE];
     if (!token) return null;
     const s = db.session(sha256(token));
-    if (!s || s.expires < Date.now()) return null;
-    const known = new Set(Object.keys(db.docs('teams'))), knownGroups = new Set(Object.keys(db.docs('groups')));
-    s.teams = s.teams.filter(t => known.has(t));
-    s.groups = s.groups.filter(g => knownGroups.has(g));
-    s.opens = opener(s);
+    if (!s || !s.main || s.expires < Date.now()) return null;
     return s;
   }
-  function startSession(res, access) {
+  function startSession(res) {
     const token = crypto.randomBytes(32).toString('base64url');
-    db.insertSession(sha256(token), access, Date.now() + SESSION_DAYS * 864e5);
+    db.insertSession(sha256(token), Date.now() + SESSION_DAYS * 864e5);
     db.purgeSessions();
     res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secureCookies ? '; Secure' : ''}`);
   }
-  const publicAccess = s => ({ main: s.main, teams: s.teams, groups: s.groups });
 
-  /* guessing limit for codes */
+  /* guessing limit for the app code */
   function checkAttempts(req) {
     const ip = req.socket.remoteAddress || 'x', now = Date.now();
     const a = attempts.get(ip) || { n: 0, reset: now + 15 * 60e3 };
@@ -128,66 +110,53 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
     };
   }
 
-  /* what a session may read */
-  const currentMonth = () => monthKey(new Date());
-  function visibleData(s) {
-    const teams = db.docs('teams'), members = db.docs('members'), opens = opener(s);
-    const visible = {};
-    for (const [id, m] of Object.entries(members)) if (opens(m.teamId)) visible[id] = m;
-    const coded = s.main ? db.teamsWithCodes() : [];
-    return {
-      branches: db.docs('branches'), groups: db.docs('groups'), teams, members: visible,
-      teamStats: teamStats(teams, members, currentMonth()), month: currentMonth(),
-      teamsWithCodes: s.main ? coded.filter(k => !k.startsWith('g:')) : undefined,
-      groupsWithCodes: s.main ? coded.filter(k => k.startsWith('g:')).map(k => k.slice(2)) : undefined,
-    };
+  /* what each viewer may read */
+  function visibleData(main) {
+    const out = {};
+    for (const col of COLS) {
+      out[col] = db.docs(col);
+      if (!main) for (const id of Object.keys(out[col])) out[col][id] = forViewer(main, col, out[col][id]);
+    }
+    return out;
   }
 
   /* live updates */
   function eachClient(fn) {
     for (const c of clients) {
-      const s = db.session(c.tokenHash);
-      if (!s || s.expires < Date.now()) { c.res.end(); clients.delete(c); continue; }
-      fn(c, s);
+      if (c.tokenHash) {
+        // An expired or locked app-code session is closed; the page reconnects as a normal viewer.
+        const s = db.session(c.tokenHash);
+        if (!s || s.expires < Date.now()) { c.res.end(); clients.delete(c); continue; }
+      }
+      fn(c, !!c.tokenHash);
     }
   }
-  function broadcast(col, id, before, after) {
-    eachClient((c, s) => {
-      const opens = opener(s);
-      const see = d => d && (col !== 'members' || opens(d.teamId));
-      if (see(after)) c.res.write(`event: doc\ndata: ${JSON.stringify({ col, id, data: after })}\n\n`);
-      else if (see(before)) c.res.write(`event: doc\ndata: ${JSON.stringify({ col, id, data: null })}\n\n`);
-    });
-    if (col === 'members' || col === 'teams') {
-      const stats = teamStats(db.docs('teams'), db.docs('members'), currentMonth());
-      eachClient(c => c.res.write(`event: stats\ndata: ${JSON.stringify(stats)}\n\n`));
-    }
+  function broadcast(col, id, data) {
+    eachClient((c, main) => c.res.write(`event: doc\ndata: ${JSON.stringify({ col, id, data: data && forViewer(main, col, data) })}\n\n`));
   }
   function broadcastReload() { eachClient(c => c.res.write('event: reload\ndata: {}\n\n')); }
   setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25000).unref();
 
-  function writeDoc(access, col, id, op, data) {
+  function writeDoc(main, col, id, op, data) {
     if (!COLS.includes(col)) throw new BadRequest('Unknown record type.');
     if (!ID.test(id)) throw new BadRequest('Invalid record id.');
     if (!['set', 'update', 'delete'].includes(op)) throw new BadRequest('Unknown operation.');
     const existing = db.doc(col, id);
     if (op === 'delete') {
       if (!existing) return null;
-      const reason = denyReason(access, col, op, { ...existing, __id: id }, null);
+      const reason = denyReason(main, col, op, existing, null);
       if (reason) throw fail(403, reason);
       db.transaction(() => {
         db.deleteDoc(col, id);
         const dropTeam = tid => {
           const t = db.doc('teams', tid);
-          for (const [mid, m] of Object.entries(db.docs('members'))) if (m.teamId === tid) { db.deleteDoc('members', mid); broadcast('members', mid, m, null); }
-          db.deleteTeamCode(tid);
-          if (t && tid !== id) { db.deleteDoc('teams', tid); broadcast('teams', tid, t, null); }
+          for (const [mid, m] of Object.entries(db.docs('members'))) if (m.teamId === tid) { db.deleteDoc('members', mid); broadcast('members', mid, null); }
+          if (t && tid !== id) { db.deleteDoc('teams', tid); broadcast('teams', tid, null); }
         };
         const dropGroup = gid => {
           const g = db.doc('groups', gid);
           for (const [tid, t] of Object.entries(db.docs('teams'))) if (t.groupId === gid) dropTeam(tid);
-          db.deleteTeamCode('g:' + gid);
-          if (g && gid !== id) { db.deleteDoc('groups', gid); broadcast('groups', gid, g, null); }
+          if (g && gid !== id) { db.deleteDoc('groups', gid); broadcast('groups', gid, null); }
         };
         if (col === 'teams') dropTeam(id);
         if (col === 'groups') dropGroup(id);
@@ -196,31 +165,28 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
           for (const [tid, t] of Object.entries(db.docs('teams'))) if (t.branchId === id) dropTeam(tid);
         }
       });
-      broadcast(col, id, existing, null);
+      broadcast(col, id, null);
       return null;
     }
     const cleaned = clean(col, data, op === 'update');
     if (op === 'update' && !existing) throw Object.assign(new BadRequest('That record no longer exists.'), { status: 404 });
-    if (op === 'set' && existing && col === 'teams' && !access.main) throw fail(403, 'This needs the app code.');
     const next = op === 'set' ? cleaned : merge(existing, cleaned);
     if (op === 'update') clean(col, next, false);
-    const reason = denyReason(access, col, existing ? 'update' : 'set', existing && { ...existing, __id: id }, op === 'set' ? next : cleaned);
+    const reason = denyReason(main, col, op, existing, cleaned);
     if (reason) throw fail(403, reason);
-    if (col === 'members' && existing && op === 'set' && next.teamId !== existing.teamId) throw fail(403, 'A member can’t be moved to another team here.');
+    if (col === 'members' && !db.doc('teams', next.teamId)) throw fail(404, 'That team doesn’t exist.');
     if (col === 'branches' && next.hasTeams && !existing?.hasTeams) {
       // Only one branch reports through teams.
-      for (const [bid, b] of Object.entries(db.docs('branches'))) if (bid !== id && b.hasTeams) { const nb = { ...b, hasTeams: false }; db.putDoc('branches', bid, nb); broadcast('branches', bid, b, nb); }
+      for (const [bid, b] of Object.entries(db.docs('branches'))) if (bid !== id && b.hasTeams) { const nb = { ...b, hasTeams: false }; db.putDoc('branches', bid, nb); broadcast('branches', bid, nb); }
     }
     db.putDoc(col, id, next);
-    broadcast(col, id, existing, next);
-    return next;
+    broadcast(col, id, next);
+    return forViewer(main, col, next);
   }
 
   function seed(data) {
     db.transaction(() => {
       for (const col of COLS) { db.deleteCol(col); for (const [id, doc] of Object.entries(data[col])) db.putDoc(col, id, doc); }
-      db.clearTeamCodes();
-      for (const [tid, code] of Object.entries(data.teamCodes || {})) if (!codeInUse(code)) db.putTeamCode(tid, codeHash(code));
     });
   }
   function replaceAll(data) {
@@ -236,14 +202,12 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
     }
     db.transaction(() => {
       for (const col of COLS) { db.deleteCol(col); for (const [id, doc] of Object.entries(cleaned[col])) db.putDoc(col, id, doc); }
-      // Codes are kept for teams and groups that still exist.
-      for (const k of db.teamsWithCodes()) if (k.startsWith('g:') ? !cleaned.groups[k.slice(2)] : !cleaned.teams[k]) db.deleteTeamCode(k);
     });
     broadcastReload();
   }
 
   /* Excel import: branches → groups → teams → members.
-     mode "preview" only reads the file; "merge" adds and updates (keeps goals, codes and anyone
+     mode "preview" only reads the file; "merge" adds and updates (keeps goals and anyone
      added in the app); "replace" first removes all groups, teams and members. */
   function importExcel(body) {
     if (typeof body.file !== 'string' || !body.file) throw new BadRequest('Choose an Excel file.');
@@ -260,10 +224,7 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
 
     const stats = { branchesAdded: 0, groupsAdded: 0, teamsAdded: 0, membersAdded: 0, membersUpdated: 0 };
     db.transaction(() => {
-      if (mode === 'replace') {
-        for (const col of ['groups', 'teams', 'members']) db.deleteCol(col);
-        for (const k of db.teamsWithCodes()) db.deleteTeamCode(k);
-      }
+      if (mode === 'replace') for (const col of ['groups', 'teams', 'members']) db.deleteCol(col);
       const branches = db.docs('branches'), groups = db.docs('groups'), teams = db.docs('teams'), members = db.docs('members');
       const used = new Set(Object.keys({ ...branches, ...groups, ...teams, ...members }));
       const newId = base => { let id = base.slice(0, 60), n = 2; while (used.has(id)) id = `${base.slice(0, 56)}-${n++}`; used.add(id); return id; };
@@ -314,37 +275,16 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   const routes = [];
   const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-  route('GET', '/api/status', () => ({ version: VERSION }), { auth: false });
+  route('GET', '/api/status', () => ({ version: VERSION }));
 
-  // Enter with the app code (everything except team pages), or with a team code (that team plus the region results).
+  // The app code opens the reports and settings. Leaders don't need it.
   route('POST', '/api/login', async ({ req, body, res }) => {
     const guard = checkAttempts(req);
     const code = typeof body.code === 'string' && /^\d{4,8}$/.test(body.code) ? body.code : null;
-    const h = code && codeHash(code);
-    let access = null;
-    const key = h && db.teamByCode(h);
-    if (h && h === db.getSetting('main_code')) access = { main: true, teams: [], groups: [] };
-    else if (key && key.startsWith('g:')) access = { main: false, teams: [], groups: [key.slice(2)] };
-    else if (key) access = { main: false, teams: [key], groups: [] };
-    if (!access) await guard.wrong();
+    if (!code || codeHash(code) !== db.getSetting('main_code')) await guard.wrong();
     guard.ok();
-    startSession(res, access);
-    return { access };
-  }, { auth: false });
-
-  // Open one team with its code, added to the current session.
-  route('POST', '/api/unlock', async ({ req, body, session }) => {
-    const guard = checkAttempts(req);
-    const teamId = String(body.teamId || '');
-    const code = typeof body.code === 'string' && /^\d{4,8}$/.test(body.code) ? body.code : null;
-    const team = db.doc('teams', teamId);
-    const key = code && db.teamByCode(codeHash(code));
-    if (!team || !key || (key !== teamId && key !== 'g:' + team.groupId)) await guard.wrong();
-    guard.ok();
-    if (key.startsWith('g:')) { if (!session.groups.includes(team.groupId)) session.groups.push(team.groupId); }
-    else if (!session.teams.includes(teamId)) session.teams.push(teamId);
-    db.updateSession(session.tokenHash, session);
-    return { access: publicAccess(session) };
+    startSession(res);
+    return { access: { main: true } };
   });
 
   route('POST', '/api/logout', ({ req, res }) => {
@@ -352,51 +292,16 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
     if (token) db.deleteSession(sha256(token));
     res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookies ? '; Secure' : ''}`);
     return { ok: true };
-  }, { auth: false });
+  });
 
-  route('GET', '/api/me', ({ session }) => ({ access: publicAccess(session) }));
-  route('GET', '/api/data', ({ session }) => visibleData(session));
-  route('POST', '/api/docs/:col/:id', ({ session, params, body }) => ({ data: writeDoc(session, params.col, params.id, body.op, body.data) }));
+  route('GET', '/api/data', ({ session }) => ({ access: { main: !!session }, ...visibleData(!!session) }));
+  route('POST', '/api/docs/:col/:id', ({ session, params, body }) => ({ data: writeDoc(!!session, params.col, params.id, body.op, body.data) }));
 
-  // Codes: the app code holder manages all codes; a team can change its own code.
   route('POST', '/api/codes/main', ({ body }) => {
     checkCode(body.code);
-    if (codeInUse(body.code) && codeHash(body.code) !== db.getSetting('main_code')) throw fail(409, 'A team already uses that code. Choose a different one.');
     db.putSetting('main_code', codeHash(body.code));
     return { ok: true };
   }, { main: true });
-  route('POST', '/api/codes/group/:id', ({ session, params, body }) => {
-    const groupId = params.id;
-    if (!db.doc('groups', groupId)) throw fail(404, 'That group doesn’t exist.');
-    if (!session.main && !session.groups.includes(groupId)) throw fail(403, 'This needs the app code.');
-    checkCode(body.code);
-    if (codeInUse(body.code, 'g:' + groupId)) throw fail(409, 'That code is already in use. Choose a different one.');
-    db.putTeamCode('g:' + groupId, codeHash(body.code));
-    return { ok: true };
-  });
-  // Gives a new random 4-digit code to every group that has none (or to all of them). All teams in a
-  // group share its code; teams outside any group get their own.
-  // This response is the only time the new codes can be seen, so the app shows them to print or copy.
-  route('POST', '/api/codes/generate', ({ body }) => {
-    const have = new Set(db.teamsWithCodes());
-    const out = [];
-    const make = () => { for (let i = 0; i < 500; i++) { const c = String(crypto.randomInt(1000, 10000)); if (!/^(\d)\1+$/.test(c) && !codeInUse(c)) return c; } throw fail(500, 'Could not find a free code.'); };
-    db.transaction(() => {
-      for (const [gid] of Object.entries(db.docs('groups'))) if (body.all || !have.has('g:' + gid)) { const c = make(); db.putTeamCode('g:' + gid, codeHash(c)); out.push({ kind: 'group', id: gid, code: c }); }
-      const groups = db.docs('groups');
-      for (const [tid, t] of Object.entries(db.docs('teams'))) if (!groups[t.groupId] && (body.all || !have.has(tid))) { const c = make(); db.putTeamCode(tid, codeHash(c)); out.push({ kind: 'team', id: tid, code: c }); }
-    });
-    return { codes: out };
-  }, { main: true });
-  route('POST', '/api/codes/team/:id', ({ session, params, body }) => {
-    const teamId = params.id;
-    if (!db.doc('teams', teamId)) throw fail(404, 'That team doesn’t exist.');
-    if (!session.main && !opener(session)(teamId)) throw fail(403, 'Enter this team’s code first.');
-    checkCode(body.code);
-    if (codeInUse(body.code, teamId)) throw fail(409, 'That code is already in use. Choose a different one.');
-    db.putTeamCode(teamId, codeHash(body.code));
-    return { ok: true };
-  });
 
   route('GET', '/api/export', ({ res }) => {
     const data = { app: 'church-status', version: VERSION, exportedAt: new Date().toISOString(), branches: db.docs('branches'), groups: db.docs('groups'), teams: db.docs('teams'), members: db.docs('members') };
@@ -413,7 +318,7 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   route('GET', '/api/events', ({ session, req, res }) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 3000\n\n');
-    const client = { res, tokenHash: session.tokenHash };
+    const client = { res, tokenHash: session ? session.tokenHash : null };
     clients.add(client);
     req.on('close', () => clients.delete(client));
   }, { raw: true });
@@ -429,8 +334,7 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
         if (!String(req.headers['content-type'] || '').includes('application/json')) throw fail(415, 'Send JSON.');
       }
       const session = getSession(req);
-      if (found.auth !== false && !session) throw fail(401, 'Please enter the code.');
-      if (found.main && !session.main) throw fail(403, 'This needs the app code.');
+      if (found.main && !session) throw fail(403, 'This needs the app code.');
       const body = req.method === 'GET' ? {} : await readBody(req, found.limit || 1e6);
       const params = Object.fromEntries(Object.entries(url.pathname.match(found.re).groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
       const out = await found.handler({ req, res, session, body, params, url });
@@ -450,13 +354,20 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
     fs.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
       const ext = path.extname(file);
-      res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300', ...SECURITY_HEADERS });
+      // Phones check for a new version every time, so an update never mixes old and new files.
+      const etag = `"${sha256(buf).slice(0, 20)}"`;
+      const headers = { 'Cache-Control': 'no-cache', ETag: etag, ...SECURITY_HEADERS };
+      if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+      res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', ...headers });
       res.end(buf);
     });
   }
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://localhost');
+    // A malformed address gets an error page; it must never stop the server.
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); decodeURIComponent(url.pathname); }
+    catch { return send(res, 400, { error: 'Bad address.' }); }
     if (url.pathname === '/healthz') return send(res, 200, { ok: true });
     if (url.pathname.startsWith('/api/')) return handleApi(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }

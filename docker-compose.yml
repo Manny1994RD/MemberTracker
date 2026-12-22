@@ -1,6 +1,7 @@
 # Church Status for ZimaOS (or any Docker host).
 # ZimaOS: App Store → "+" (Custom install) → Import → paste this file → Install.
-# Then open http://<your-zima-ip>:8383 and enter the app code 1925 (change it later in Ajustes).
+# Then open http://<your-zima-ip>:8383. Leaders need no code. For reports and settings, tap Administrador
+# and enter the app code 1925 (change it later in Ajustes).
 name: church-status
 
 services:
@@ -34,8 +35,8 @@ x-casaos:
     en_us: Monthly goals for the Santiago region and its teams
     es_es: Metas mensuales de la región Santiago y sus equipos
   description:
-    en_us: Dashboard for the Jefe de Templo and Santiago team leaders. General Assembly goals by branch, and 7 monthly goals for every team member.
-    es_es: Panel para el Jefe de Templo y los líderes de equipo de Santiago. Metas de Asamblea General por sucursal y 7 metas mensuales por miembro.
+    en_us: Simple checklist for team leaders and dashboard for the Jefe de Templo. General Assembly goals by branch, and 7 monthly goals for every team member.
+    es_es: Lista sencilla para los líderes de equipo y panel para el Jefe de Templo. Metas de Asamblea General por sucursal y 7 metas mensuales por miembro.
   icon: https://raw.githubusercontent.com/Manny1994RD/MemberTracker/main/public/icon-512.png
   port_map: "8383"
   scheme: http

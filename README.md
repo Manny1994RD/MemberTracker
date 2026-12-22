@@ -4,11 +4,8 @@ Monthly goals dashboard for the **Santiago region**, in Spanish and English, wit
 
 Every branch (Santiago, La Vega, Moca, Jarabacoa, Puerto Plata) is organized as **branch → group → team → members**. The teams and members can be imported from the church directory in Excel.
 
-- **App code (1925 to start):** opens the region results, the monthly reports, the teams overview and settings.
-- **Group codes:** each group has one code that opens all of its teams. Its group leader and team leaders use it to update their teams.
-- A team's members and adjustments only open with its group's code.
-- Codes are typed on a number keypad. There are no usernames or passwords.
-- Members and branch leaders don't use the app.
+- **Leaders don't need a code.** They tap their branch, group and team, and get one checklist with everybody on it. The phone remembers their team.
+- **App code (1925 to start):** for the administrator. It opens the monthly reports, the teams overview and settings.
 - Changes show up live on everyone's screen.
 
 It's a small Node.js server with a built-in SQLite database (one file). It needs no npm packages.
@@ -22,8 +19,8 @@ You need the app's Docker image published on GitHub first. See [Publish the imag
 1. Open the ZimaOS dashboard, go to **App Store**, and click **+** (top right), then **Install a customized app**. The wording can differ slightly between ZimaOS versions.
 2. Click **Import** (top right), paste the contents of [`docker-compose.yml`](docker-compose.yml), and click **Submit**, then **Install**.
 3. When it's running, open `http://<your-zima-ip>:8383`.
-4. Enter the app code **1925**. Then go to **Ajustes** and change it to your own.
-5. Optional: in **Ajustes → Datos de ejemplo**, load example branches, teams and members to try the app. The example teams' codes are 1111, 2222, 3333, 4444 and 5555. **Empezar vacío** erases everything when you're ready to use it for real.
+4. Tap **Administrador** at the bottom and enter the app code **1925**. Then go to **Ajustes** and change it to your own.
+5. Optional: in **Ajustes → Datos de ejemplo**, load example branches, teams and members to try the app. **Empezar vacío** erases everything when you're ready to use it for real.
 
 The data is saved in `/DATA/AppData/church-status` on the ZimaOS drive, so it survives updates and restarts.
 
@@ -45,7 +42,7 @@ cd church-status && docker compose -f docker-compose.build.yml up -d --build
 ```
 
 ### Reaching it from outside your home network
-Port 8383 only works on your local network. To reach it from anywhere, use a tunnel such as Tailscale or Cloudflare Tunnel, or a reverse proxy with HTTPS. When the app is served over HTTPS, set `SECURE_COOKIES: "true"` in the compose file.
+Port 8383 only works on your local network. To reach it from anywhere, use a tunnel such as Tailscale or Cloudflare Tunnel, or a reverse proxy with HTTPS. **Leaders don't need a code, so anyone who can open the address can see names and goals (tithe included) and change checkmarks.** Keep the address private: with Tailscale, use *Serve* (only people on your tailnet), not *Funnel* (the whole internet). When the app is served over HTTPS, set `SECURE_COOKIES: "true"` in the compose file.
 
 ---
 
@@ -72,9 +69,12 @@ The workflow in `.github/workflows/docker-publish.yml` tests the app, then build
 
 | Who | What they see |
 |---|---|
-| App code | **Región** (results by month, quarter or year), **Reporte mensual**, **Equipos** (by branch and group; each team opens with its code), **Ajustes** |
-| Group code | Every team in that group (members' 7 goals, fruit, adjustments) and **Región** (view only) |
+| Leaders (no code) | Branch → group → team → checklist: each member's 7 goals, the team's fruit, adding a person. Also the region results (view only) |
+| App code | **Región** (results by month, quarter or year), **Reporte mensual**, **Equipos** (by branch and group, with every member), **Ajustes** |
 
+- **The checklist:** tap a box when the person has done it, tap it again to undo. Goals done several times a month have one numbered box per time: tapping 3 means three times. Everything saves by itself, and the bar at the bottom says whether it was saved.
+- **Only with the app code:** phone numbers, notes, renaming or removing people, team and group settings, and fruit goals. The server never sends phone numbers or notes to someone without the code.
+- **Choosing a team:** a question with only one answer is skipped, for example when a branch has a single group. Branches without teams aren't listed.
 - **Branches and goals:** Santiago, La Vega, Moca, Puerto Plata and Jarabacoa are created at setup. You can rename, add or remove branches in **Ajustes**.
   - A branch's fruit adds up from its teams. A branch without teams enters its fruit in the monthly report.
   - **Fruit goals by group:** in **Equipos**, pick a branch and split its yearly fruit goal between its groups. You can also set it under **Grupo**. Each group's fruit adds up from its teams, and every team page shows its group's progress.
@@ -89,18 +89,14 @@ The workflow in `.github/workflows/docker-publish.yml` tests the app, then build
   - **Column without a heading:** if a column has names but no `EQUIPO n` heading and no count of its own, those names join the team on its left. If it has its own count, it becomes the next team.
   - **Ignored:** sheets without `EQUIPO n` headings, like "Resumen General" and "Comités".
   - **Preview first:** you see a summary per branch and anything to check in the Excel (a name twice in one team, a column without a heading) before anything changes.
-  - **Agregar y actualizar** adds what's new and keeps everything already in the app: goals, codes, and people added in the app. Import an updated Excel this way whenever the directory changes.
-  - **Reemplazar** removes all groups, teams, members and their codes first.
-- **Codes:**
-  - **App code:** opens everything except team members. Change it in **Ajustes → Código de la app**. To start with a different code than 1925 on a new install, set `APP_CODE` in the compose file.
-  - **Group codes:** opening a team from **Equipos** asks for its group's code, even with the app code. A leader can also type the group code on the first screen to go straight to the group's teams. They then see only those teams and the region results.
-  - **Crear los códigos que faltan** (in **Ajustes → Códigos de grupo**) gives every group without a code a random 4-digit code, one per group, and shows the list once to copy or write down.
-  - **Replacing a code:** use the same Ajustes section, **Grupo** on a group in **Equipos**, or **Ajustes del equipo** on a team's page. The change applies to the whole group.
-  - Every code is 4 to 8 digits and must be different from all the others.
+  - **Agregar y actualizar** adds what's new and keeps everything already in the app: goals and people added in the app. Import an updated Excel this way whenever the directory changes.
+  - **Reemplazar** removes all groups, teams and members first.
+- **App code:**
+  - Change it in **Ajustes → Código de la app**: 4 to 8 digits. To start with a different code than 1925 on a new install, set `APP_CODE` in the compose file.
   - After 8 wrong codes from one device, or 40 in total, entering a code pauses for 15 minutes.
-  - Codes are stored scrambled, so they can be replaced but never shown.
-  - **Cerrar** (top right) locks the app again on that device.
-- **Backups:** in **Ajustes → Copia de seguridad**, download a JSON file of all reports, groups, teams and members, or restore one. Codes aren't included. You can also copy `/DATA/AppData/church-status` while the app is stopped.
+  - The code is stored scrambled, so it can be replaced but never shown.
+  - **Cerrar** (top right) goes back to the leaders' view on that device.
+- **Backups:** in **Ajustes → Copia de seguridad**, download a JSON file of all reports, groups, teams and members, or restore one. The app code isn't included. You can also copy `/DATA/AppData/church-status` while the app is stopped.
 
 ---
 
@@ -132,7 +128,7 @@ Settings (environment variables):
 
 | Path | What it is |
 |---|---|
-| `server/` | API, access codes, permissions, live updates, database |
+| `server/` | API, app code, permissions, live updates, database |
 | `public/` | The web app (HTML, CSS, JavaScript, icons) |
 | `test/` | API tests (`npm test`) |
 | `Dockerfile`, `docker-compose.yml`, `docker-compose.build.yml` | Docker and ZimaOS setup |
