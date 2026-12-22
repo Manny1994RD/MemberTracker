@@ -24,10 +24,10 @@ You need the app's Docker image published on GitHub first. See [Publish the imag
 
 The data is saved in `/DATA/AppData/church-status` on the ZimaOS drive, so it survives updates and restarts.
 
-**To update to a new version:** download the newest image in the ZimaOS terminal, then restart the app from the ZimaOS dashboard. Your data stays.
+**To update to a new version:** run this in the ZimaOS terminal. It builds the newest version from GitHub on the ZimaOS machine, backs up the data folder and switches over with the same settings. If the new version doesn't work, it puts the old one back by itself.
 
 ```bash
-docker pull ghcr.io/manny1994rd/membertracker:latest
+curl -fsSL https://raw.githubusercontent.com/Manny1994RD/MemberTracker/main/scripts/zima-update.sh -o /tmp/zima-update.sh && sudo sh /tmp/zima-update.sh
 ```
 
 ### Alternative: build it on ZimaOS yourself
@@ -87,6 +87,7 @@ The workflow in `.github/workflows/docker-publish.yml` tests the app, then build
   - **Santiago's planned teams:** teams under `PLANIFICACIÓN DE FUTUROS GRUPOS` / `FUTURO GRUPO · …` join the group on their left. For example, Equipo 4 and 5 of Pamely Hernández's group are imported into that group.
   - **Notes beside names:** text in parentheses becomes a label, for example `(Ayudante)`. A `(Tl…)` label also marks that person as the team leader.
   - **Team leader listed twice:** if a team's first name appears twice in its list, that person is imported once, as the team leader.
+  - **Group in numbered sections:** `MUJERES · NOMBRE · 1` and `MUJERES · NOMBRE · 2` become one group, and repeated team numbers are joined. Empty team columns are skipped.
   - **Column without a heading:** if a column has names but no `EQUIPO n` heading and no count of its own, those names join the team on its left. If it has its own count, it becomes the next team.
   - **Ignored:** sheets without `EQUIPO n` headings, like "Resumen General" and "Comités".
   - **Preview first:** you see a summary per branch and anything to check in the Excel (a name twice in one team, a column without a heading) before anything changes.

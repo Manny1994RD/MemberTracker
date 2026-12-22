@@ -157,7 +157,28 @@ function parseDirectory(sheets) {
         lastTeam = team;
         current.teams.push(team);
       }
-      if (current.teams.length) branch.groups.push(current);
+      // Numbered continuation blocks share a group and repeated team numbers.
+      // Only strip the section suffix when a named leader precedes it.
+      const parts = current.name.split(' · ');
+      if (parts.length >= 3 && /^\d+$/.test(parts[parts.length - 1])) {
+        current.name = parts.slice(0, -1).join(' · ');
+      }
+      current.teams = current.teams.filter(t => t.members.length);
+      const existing = branch.groups.find(g => norm(g.name) === norm(current.name));
+      if (existing) {
+        for (const team of current.teams) {
+          const target = existing.teams.find(t => t.num === team.num);
+          if (!target) { existing.teams.push(team); continue; }
+          for (const member of team.members) {
+            const prior = target.members.find(m => norm(m.name) === norm(member.name));
+            if (!prior) target.members.push(member);
+            else {
+              prior.leader = prior.leader || member.leader;
+              if (!prior.tag) prior.tag = member.tag;
+            }
+          }
+        }
+      } else if (current.teams.length) branch.groups.push(current);
     });
     out.branches.push(branch);
   }
