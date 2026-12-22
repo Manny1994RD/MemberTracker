@@ -3,8 +3,8 @@
 // No outside packages: Node's built-in HTTP server, crypto and SQLite.
 //
 // Who can do what:
-//   - Anyone who opens the app (no code): sees the teams, checks off members' monthly goals, adds a
-//     person to a team and counts the team's fruit. Phone numbers and notes are never sent to them.
+//   - The leaders' code (one for everybody, set in Ajustes): sees the teams, checks off members' monthly
+//     goals, adds a person to a team and counts the team's fruit. Phone numbers and notes are never sent.
 //   - The app code (default 1925): everything else — reports, settings, imports, editing and removing.
 process.removeAllListeners('warning');
 process.on('warning', w => { if (w.name !== 'ExperimentalWarning') console.warn(w); });
@@ -21,8 +21,10 @@ const { readXlsx, parseDirectory, norm } = require('./excel');
 const VERSION = require('../package.json').version;
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const SESSION_DAYS = 30;
+const LEADER_DAYS = 400; // leaders type the code once; it renews each time they use the app
 const COOKIE = 'cs_session';
 const CODE = { min: 4, max: 8 };
+const LEADER_CODE_MIN = 6; // shared by many people on an open address, so it has to be hard to guess
 
 /* ---------------- helpers ---------------- */
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -75,7 +77,7 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   const attempts = new Map();
   let failedAll = { n: 0, reset: Date.now() + 15 * 60e3 };
 
-  // The app code is stored as a keyed hash (HMAC-SHA256 with a random secret kept in the database).
+  // The codes are stored as a keyed hash (HMAC-SHA256 with a random secret kept in the database).
   let secret = db.getSetting('code_secret');
   if (!secret) { secret = crypto.randomBytes(32).toString('hex'); db.putSetting('code_secret', secret); }
   const codeHash = code => crypto.createHmac('sha256', secret).update(String(code)).digest('hex');
@@ -83,23 +85,33 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   if (db.isEmpty() && !db.getSetting('seeded')) { seed(emptyData()); db.putSetting('seeded', '1'); }
 
   /* sessions */
+  // Changing the leaders' code ends every session opened with the old one.
+  const isValid = s => !!s && s.expires >= Date.now() && (s.main || (!!s.code && s.code === db.getSetting('leader_code')));
   function getSession(req) {
     const token = parseCookies(req.headers.cookie)[COOKIE];
     if (!token) return null;
     const s = db.session(sha256(token));
-    if (!s || !s.main || s.expires < Date.now()) return null;
-    return s;
+    return isValid(s) ? s : null;
   }
-  function startSession(res) {
-    const token = crypto.randomBytes(32).toString('base64url');
-    db.insertSession(sha256(token), Date.now() + SESSION_DAYS * 864e5);
+  function setCookie(res, token, days) {
+    res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${days * 86400}${secureCookies ? '; Secure' : ''}`);
+  }
+  function startSession(res, s) {
+    const token = crypto.randomBytes(32).toString('base64url'), days = s.main ? SESSION_DAYS : LEADER_DAYS;
+    db.insertSession(sha256(token), s, Date.now() + days * 864e5);
     db.purgeSessions();
-    res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${secureCookies ? '; Secure' : ''}`);
+    setCookie(res, token, days);
+  }
+  function renewLeader(req, res, s) {
+    if (s.main || s.expires > Date.now() + (LEADER_DAYS - 7) * 864e5) return;
+    db.extendSession(s.tokenHash, Date.now() + LEADER_DAYS * 864e5);
+    setCookie(res, parseCookies(req.headers.cookie)[COOKIE], LEADER_DAYS);
   }
 
-  /* guessing limit for the app code */
+  /* guessing limit for codes */
   function checkAttempts(req) {
-    const ip = req.socket.remoteAddress || 'x', now = Date.now();
+    // Behind Tailscale (or another proxy) every phone has the same address; the proxy adds the real one last.
+    const ip = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() || req.socket.remoteAddress || 'x', now = Date.now();
     const a = attempts.get(ip) || { n: 0, reset: now + 15 * 60e3 };
     if (now > a.reset) { a.n = 0; a.reset = now + 15 * 60e3; }
     if (now > failedAll.reset) failedAll = { n: 0, reset: now + 15 * 60e3 };
@@ -123,12 +135,10 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   /* live updates */
   function eachClient(fn) {
     for (const c of clients) {
-      if (c.tokenHash) {
-        // An expired or locked app-code session is closed; the page reconnects as a normal viewer.
-        const s = db.session(c.tokenHash);
-        if (!s || s.expires < Date.now()) { c.res.end(); clients.delete(c); continue; }
-      }
-      fn(c, !!c.tokenHash);
+      // An ended session is closed; the page then asks for the code.
+      const s = db.session(c.tokenHash);
+      if (!isValid(s)) { c.res.end(); clients.delete(c); continue; }
+      fn(c, s.main);
     }
   }
   function broadcast(col, id, data) {
@@ -276,31 +286,44 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   const routes = [];
   const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, ...opts });
 
-  route('GET', '/api/status', () => ({ version: VERSION }));
+  route('GET', '/api/status', () => ({ version: VERSION }), { auth: false });
 
-  // The app code opens the reports and settings. Leaders don't need it.
+  // One screen for both codes: the app code opens everything, the leaders' code opens the checklists.
   route('POST', '/api/login', async ({ req, body, res }) => {
     const guard = checkAttempts(req);
-    const code = typeof body.code === 'string' && /^\d{4,8}$/.test(body.code) ? body.code : null;
-    if (!code || codeHash(code) !== db.getSetting('main_code')) await guard.wrong();
+    const h = typeof body.code === 'string' && /^\d{4,8}$/.test(body.code) ? codeHash(body.code) : null;
+    const main = !!h && h === db.getSetting('main_code'), leader = !!h && h === db.getSetting('leader_code');
+    if (!main && !leader) await guard.wrong();
     guard.ok();
-    startSession(res);
-    return { access: { main: true } };
-  });
+    startSession(res, main ? { main } : { main, code: h });
+    return { access: { main } };
+  }, { auth: false });
 
   route('POST', '/api/logout', ({ req, res }) => {
     const token = parseCookies(req.headers.cookie)[COOKIE];
     if (token) db.deleteSession(sha256(token));
     res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookies ? '; Secure' : ''}`);
     return { ok: true };
-  });
+  }, { auth: false });
 
-  route('GET', '/api/data', ({ session }) => ({ access: { main: !!session }, ...visibleData(!!session) }));
-  route('POST', '/api/docs/:col/:id', ({ session, params, body }) => ({ data: writeDoc(!!session, params.col, params.id, body.op, body.data) }));
+  route('GET', '/api/data', ({ session, req, res }) => {
+    renewLeader(req, res, session);
+    return { access: { main: session.main, leaderCode: session.main ? !!db.getSetting('leader_code') : undefined }, ...visibleData(session.main) };
+  });
+  route('POST', '/api/docs/:col/:id', ({ session, params, body }) => ({ data: writeDoc(session.main, params.col, params.id, body.op, body.data) }));
 
   route('POST', '/api/codes/main', ({ body }) => {
     checkCode(body.code);
+    if (codeHash(body.code) === db.getSetting('leader_code')) throw fail(409, 'The two codes must be different.');
     db.putSetting('main_code', codeHash(body.code));
+    return { ok: true };
+  }, { main: true });
+  route('POST', '/api/codes/leader', ({ body }) => {
+    checkCode(body.code);
+    if (body.code.length < LEADER_CODE_MIN) throw new BadRequest('The leaders’ code needs 6 to 8 digits.');
+    if (codeHash(body.code) === db.getSetting('main_code')) throw fail(409, 'The two codes must be different.');
+    db.putSetting('leader_code', codeHash(body.code));
+    eachClient(() => {}); // closes the screens opened with the old code
     return { ok: true };
   }, { main: true });
 
@@ -319,7 +342,7 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
   route('GET', '/api/events', ({ session, req, res }) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.write('retry: 3000\n\n');
-    const client = { res, tokenHash: session ? session.tokenHash : null };
+    const client = { res, tokenHash: session.tokenHash };
     clients.add(client);
     req.on('close', () => clients.delete(client));
   }, { raw: true });
@@ -335,7 +358,8 @@ function createApp({ dbFile, secureCookies = false, mainCode = '1925', log = con
         if (!String(req.headers['content-type'] || '').includes('application/json')) throw fail(415, 'Send JSON.');
       }
       const session = getSession(req);
-      if (found.main && !session) throw fail(403, 'This needs the app code.');
+      if (found.auth !== false && !session) throw fail(401, 'Please enter the code.');
+      if (found.main && !session.main) throw fail(403, 'This needs the app code.');
       const body = req.method === 'GET' ? {} : await readBody(req, found.limit || 1e6);
       const params = Object.fromEntries(Object.entries(url.pathname.match(found.re).groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
       const out = await found.handler({ req, res, session, body, params, url });

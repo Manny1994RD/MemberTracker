@@ -25,29 +25,34 @@ function client(base) {
   };
 }
 
-test('leaders without a code, and the app code', async t => {
+test('leaders’ code and app code', async t => {
   const { server, base } = await startServer();
   t.after(() => server.close());
   const main = client(base), leader = client(base);
 
-  // No code: the app opens as a leader, with the 5 branches and no teams
-  let data = (await leader('GET', '/api/data')).data;
-  assert.deepEqual(data.access, { main: false });
-  assert.equal(Object.keys(data.branches).length, 5);
-  assert.equal(Object.keys(data.teams).length, 0);
-  assert.equal((await leader('POST', '/api/example', {})).status, 403);
+  // Nothing without a code
+  for (const path of ['/api/data', '/api/events', '/api/export']) assert.equal((await leader('GET', path)).status, 401, path);
+  assert.equal((await leader('POST', '/api/docs/members/x', { op: 'set', data: { teamId: 't1', name: 'X', months: {} } })).status, 401);
 
   assert.equal((await main('POST', '/api/login', { code: '0000' })).status, 401);
   assert.deepEqual((await main('POST', '/api/login', { code: '1925' })).data.access, { main: true });
   assert.equal((await main('POST', '/api/example', {})).status, 200);
-  data = (await main('GET', '/api/data')).data;
-  assert.deepEqual(data.access, { main: true });
+  let data = (await main('GET', '/api/data')).data;
+  assert.deepEqual(data.access, { main: true, leaderCode: false });
   assert.equal(Object.keys(data.teams).length, 5);
   const id = Object.keys(data.members).find(k => data.members[k].teamId === 't3');
   assert.equal((await main('POST', `/api/docs/members/${id}`, { op: 'update', data: { phone: '809-555-0100', notes: 'Privado' } })).data.data.phone, '809-555-0100');
 
+  // The app code holder chooses one code for all leaders
+  assert.equal((await main('POST', '/api/codes/leader', { code: '1234' })).status, 400, 'too short');
+  assert.equal((await main('POST', '/api/codes/leader', { code: '246810' })).status, 200);
+  assert.equal((await main('POST', '/api/codes/main', { code: '246810' })).status, 409);
+  assert.equal((await main('GET', '/api/data')).data.access.leaderCode, true);
+  assert.deepEqual((await leader('POST', '/api/login', { code: '246810' })).data.access, { main: false });
+
   // Leaders see names and goals, never phone numbers or notes
   data = (await leader('GET', '/api/data')).data;
+  assert.deepEqual(data.access, { main: false });
   assert.equal(Object.keys(data.members).length, 40);
   assert.ok(Object.values(data.members).every(m => m.name && !('phone' in m) && !('notes' in m)));
 
@@ -71,7 +76,7 @@ test('leaders without a code, and the app code', async t => {
     ['groups/g-ejemplo', { op: 'update', data: { fruitGoal: 1 } }], ['branches/moca', { op: 'update', data: { goals: { simple: 1 } } }], ['branches/moca', { op: 'delete' }],
   ];
   for (const [path, body] of denied) assert.equal((await leader('POST', '/api/docs/' + path, body)).status, 403, `${body.op} ${path}`);
-  for (const path of ['/api/import', '/api/import-excel', '/api/codes/main']) assert.equal((await leader('POST', path, { code: '4321' })).status, 403, path);
+  for (const path of ['/api/import', '/api/import-excel', '/api/codes/main', '/api/codes/leader', '/api/example']) assert.equal((await leader('POST', path, { code: '4321' })).status, 403, path);
   assert.equal((await leader('GET', '/api/export')).status, 403);
 
   // App code: reports, teams and members
@@ -92,10 +97,13 @@ test('leaders without a code, and the app code', async t => {
   assert.equal((await main('POST', '/api/docs/teams/t2', { op: 'delete' })).status, 200);
   assert.ok(!Object.values((await main('GET', '/api/data')).data.members).some(m => m.teamId === 't2'));
 
-  // Locking goes back to the leaders' view
+  // Changing the leaders' code ends the old sessions; locking ends the administrator's
+  assert.equal((await leader('GET', '/api/data')).status, 200);
+  assert.equal((await main('POST', '/api/codes/leader', { code: '13579000' })).status, 200);
+  assert.equal((await leader('GET', '/api/data')).status, 401);
+  assert.equal((await leader('POST', '/api/login', { code: '246810' })).status, 401);
   assert.equal((await main('POST', '/api/logout', {})).status, 200);
-  assert.deepEqual((await main('GET', '/api/data')).data.access, { main: false });
-  assert.equal((await main('GET', '/api/export')).status, 403);
+  assert.equal((await main('GET', '/api/data')).status, 401);
 });
 
 test('live updates reach leaders without private fields', async t => {
@@ -104,13 +112,17 @@ test('live updates reach leaders without private fields', async t => {
   const main = client(base);
   await main('POST', '/api/login', { code: '1925' });
   await main('POST', '/api/example', {});
-  const events = await fetch(base + '/api/events');
+  await main('POST', '/api/codes/leader', { code: '246810' });
+  const login = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"code":"246810"}' });
+  const events = await fetch(base + '/api/events', { headers: { Cookie: login.headers.get('set-cookie').split(';')[0] } });
   const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
   await main('POST', '/api/docs/members/m01', { op: 'update', data: { name: 'Ana Nueva', phone: '809-555-0100', notes: 'Privado' } });
   let text = '';
   while (!text.includes('Ana Nueva')) text += (await reader.read()).value;
   assert.ok(!text.includes('809-555') && !text.includes('Privado'));
-  await reader.cancel();
+  // A new code closes screens that were opened with the old one
+  await main('POST', '/api/codes/leader', { code: '975310' });
+  while (!(await reader.read()).done);
 });
 
 test('opens a database from version 1 and keeps its data', async t => {
@@ -124,6 +136,7 @@ test('opens a database from version 1 and keeps its data', async t => {
     CREATE TABLE access_sessions (token_hash TEXT PRIMARY KEY, main INTEGER NOT NULL DEFAULT 0, teams TEXT NOT NULL DEFAULT '[]', expires INTEGER NOT NULL, groups TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE docs (col TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (col, id));
     INSERT INTO team_codes VALUES ('g:g1', 'abc');
+    INSERT INTO access_sessions VALUES ('${require('node:crypto').createHash('sha256').update('oldgroup').digest('hex')}', 0, '[]', 9999999999999, '["g1"]');
     INSERT INTO docs VALUES ('groups', 'g1', '{"branchId":"moca","name":"Adultas"}', 1), ('teams', 't1', '{"branchId":"moca","groupId":"g1","num":1}', 1),
       ('members', 'm1', '{"teamId":"t1","name":"Rosa","phone":"1","notes":"","labels":["pending"],"futureField":true,"months":{"2026-11":{"tithe":1}}}', 1);`);
   old.close();
@@ -131,11 +144,13 @@ test('opens a database from version 1 and keeps its data', async t => {
   await new Promise(r => server.listen(0, r));
   t.after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const c = client(`http://127.0.0.1:${server.address().port}`);
-  assert.equal((await c('GET', '/api/data')).data.members.m1.months['2026-11'].tithe, 1);
+  const old1 = await fetch(`http://127.0.0.1:${server.address().port}/api/data`, { headers: { Cookie: 'cs_session=oldgroup' } });
+  assert.equal(old1.status, 401, 'old group-code sessions no longer open the app');
   assert.equal((await c('POST', '/api/login', { code: '1925' })).status, 200);
+  assert.equal((await c('GET', '/api/data')).data.members.m1.months['2026-11'].tithe, 1);
   assert.equal((await c('GET', '/api/data')).data.members.m1.phone, '1');
   // Labels, and fields this version doesn't know, are kept when a goal is checked
-  const upd = await client(`http://127.0.0.1:${server.address().port}`)('POST', '/api/docs/members/m1', { op: 'update', data: { months: { '2026-11': { edu: 1 } } } });
+  const upd = await c('POST', '/api/docs/members/m1', { op: 'update', data: { months: { '2026-11': { edu: 1 } } } });
   assert.equal(upd.status, 200);
   assert.deepEqual([upd.data.data.labels, upd.data.data.futureField], [['pending'], true]);
   assert.equal((await c('POST', '/api/docs/members/m1', { op: 'update', data: { labels: ['team-leader'] } })).status, 200);
@@ -162,6 +177,15 @@ test('wrong codes are limited', async t => {
   assert.deepEqual(codes.slice(0, 8), Array(8).fill(401));
   assert.equal(codes[8], 429);
   assert.equal((await guesser('POST', '/api/login', { code: '1925' })).status, 429);
+});
+
+test('behind a proxy, one phone’s wrong codes do not lock out the others', async t => {
+  const { server, base } = await startServer();
+  t.after(() => server.close());
+  const login = (ip, code) => fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify({ code }) }).then(r => r.status);
+  await Promise.all(Array.from({ length: 8 }, () => login('203.0.113.1', '000000')));
+  assert.equal(await login('203.0.113.1', '1925'), 429);
+  assert.equal(await login('203.0.113.2', '1925'), 200);
 });
 
 test('blocks cross-site writes and non-JSON posts', async t => {
@@ -211,6 +235,8 @@ test('Excel import', async t => {
   // Importing again adds nothing twice; people added in the app stay
   const team1 = anaTeams.find(([, tm]) => tm.num === 1)[0];
   const leader = client(base);
+  await main('POST', '/api/codes/leader', { code: '246810' });
+  await leader('POST', '/api/login', { code: '246810' });
   assert.equal((await leader('POST', '/api/docs/members/new-1', { op: 'set', data: { teamId: team1, name: 'Persona Nueva', months: {} } })).status, 200);
   // Fruit goals are set per group, with the app code only
   const fg = await main('POST', '/api/docs/groups/' + ana[0], { op: 'update', data: { fruitGoal: 6 } });

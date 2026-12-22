@@ -56,7 +56,7 @@ const periodLabel = () => {
    STATE & SERVER
    ===================================================================== */
 const S = { branches: {}, groups: {}, teams: {}, members: {} };
-// The app code opens reports and settings (isMain). Leaders use the app without any code.
+// The app code opens reports and settings (isMain). Leaders type one shared code, once per phone.
 let ACCESS = { main: false }, SCREEN = 'loading', LIVE = false;
 const isMain = () => ACCESS.main;
 async function api(method, url, body) {
@@ -67,6 +67,7 @@ async function api(method, url, body) {
   }).catch(() => { throw new Error(L('Check the internet connection.', 'Revisa la conexión a internet.')); });
   let data = {};
   try { data = await res.json(); } catch (e) {}
+  if (res.status === 401 && url !== '/api/login') askCode();
   if (res.status === 403 && isMain()) refresh(); // the app-code session may have ended
   if (!res.ok) throw Object.assign(new Error(data.error || L('Couldn’t reach the server.', 'No se pudo conectar con el servidor.')), { status: res.status });
   return data;
@@ -137,6 +138,24 @@ async function refresh() {
   } catch (e) { /* tried again when the connection comes back */ }
 }
 
+// Nobody is signed in on this device (or the leaders' code changed): show the keypad.
+function askCode() {
+  stopLive(); ACCESS = { main: false }; SCREEN = 'login'; SHEET = null;
+  for (const col of Object.keys(S)) S[col] = {};
+  render();
+}
+async function enter() {
+  await refresh();
+  if (STALE) throw new Error(L('Check the internet connection.', 'Revisa la conexión a internet.'));
+  SCREEN = 'app';
+  const h = location.hash, mine = remembered();
+  if (isMain()) { if (!h || h === '#admin' || h === '#home') history.replaceState(null, '', '#region'); }
+  else if ((!h || h === '#admin') && S.teams[mine]) history.replaceState(null, '', `#team-${mine}`);
+  else if (h === '#admin') history.replaceState(null, '', '#home');
+  render(); window.scrollTo(0, 0); startLive();
+  if (VIEW === 'team' && !isMain() && S.teams[VIEW_TEAM]) remember(VIEW_TEAM);
+}
+
 let ES = null;
 function startLive() {
   stopLive();
@@ -145,7 +164,7 @@ function startLive() {
   ES.onopen = () => { LIVE = true; refresh(); render(); };
   ES.onerror = () => {
     if (LIVE) { LIVE = false; render(); }
-    if (ES && ES.readyState === EventSource.CLOSED) setTimeout(startLive, 5000);
+    if (ES && ES.readyState === EventSource.CLOSED) { stopLive(); refresh(); setTimeout(() => { if (SCREEN === 'app' && !ES) startLive(); }, 5000); }
   };
   ES.addEventListener('doc', ev => {
     const { col, id, data } = JSON.parse(ev.data);
@@ -248,8 +267,8 @@ function codePad(submitLabel) {
 }
 function viewAdmin() {
   return `<div class="auth"><form class="card pinpad" data-form="login">
-    <h1>${L('Administrator', 'Administrador')}</h1>
-    <p class="small" style="margin:0;text-align:center">${L('Enter the app code for reports and settings. Leaders don’t need a code.', 'Escribe el código de la app para los reportes y ajustes. Los líderes no necesitan código.')}</p>
+    <h1>${SCREEN === 'login' ? L('Enter the code', 'Escribe el código') : L('Administrator', 'Administrador')}</h1>
+    <p style="text-align:center">${SCREEN === 'login' ? L('You only do this once on this phone.', 'Solo lo haces una vez en este teléfono.') : L('Enter the app code for reports and settings.', 'Escribe el código de la app para los reportes y ajustes.')}</p>
     ${codePad(L('Enter', 'Entrar'))}
   </form></div>`;
 }
@@ -266,7 +285,7 @@ function memberLabels(m) {
 }
 
 /* =====================================================================
-   LEADERS: pick the team, then one checklist with everybody. No code.
+   LEADERS: pick the team, then one checklist with everybody. 
    ===================================================================== */
 const leadersBar = () => `<header class="ltop"><div class="lwrap">
     <a class="brand" href="#home">${icon('bible', 28)}Church Status</a>${langSeg()}</div></header>`;
@@ -556,9 +575,15 @@ function viewSettings() {
       <input type="file" id="excel-file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-act="excelPick" hidden>
       <p class="small" style="margin-top:8px">${L('Importing again with an updated Excel adds new teams and people and keeps goals already entered and anyone added in the app.', 'Importar de nuevo un Excel actualizado agrega equipos y personas nuevas y conserva las metas ya anotadas y a quien se haya agregado en la app.')}</p>
     </div>
+    <div class="card" ${ACCESS.leaderCode ? '' : 'style="border:2px solid var(--warn-bar)"'}>
+      <div class="h">${L('Leaders’ code', 'Código de los líderes')} ${ACCESS.leaderCode ? `<span class="tag ok">${L('Set', 'Listo')}</span>` : `<span class="tag warn">${L('Not set yet', 'Falta ponerlo')}</span>`}</div>
+      <p class="small">${ACCESS.leaderCode ? L('One code for all leaders. Each phone asks for it once.', 'Un solo código para todos los líderes. Cada teléfono lo pide una vez.') : L('Leaders can’t get in until you choose their code.', 'Los líderes no pueden entrar hasta que elijas su código.')}</p>
+      <form class="inline-form" data-form="leaderCode"><input class="input num" id="lc-new" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="${L('6 to 8 digits', 'De 6 a 8 dígitos')}" aria-label="${L('New leaders’ code', 'Nuevo código de los líderes')}"><button class="btn" type="submit">${L('Save', 'Guardar')}</button></form>
+      <p class="small" style="margin-top:8px">${L('If you change it, every leader has to type the new one.', 'Si lo cambias, todos los líderes tendrán que escribir el nuevo.')}</p>
+    </div>
     <div class="card">
       <div class="h">${L('App code', 'Código de la app')}</div>
-      <p class="small">${L('Opens the monthly reports, the teams overview and these settings. Leaders don’t need it to use their checklist.', 'Abre los reportes mensuales, el resumen de equipos y estos ajustes. Los líderes no lo necesitan para usar su lista.')}</p>
+      <p class="small">${L('Opens the monthly reports, the teams overview and these settings. Only for administrators: don’t give it to leaders.', 'Abre los reportes mensuales, el resumen de equipos y estos ajustes. Solo para administradores: no se lo des a los líderes.')}</p>
       <form class="inline-form" data-form="mainCode"><input class="input num" id="mc-new" ${codeAttrs(8)} placeholder="${L('New code', 'Nuevo código')}" aria-label="${L('New app code', 'Nuevo código de la app')}"><input class="input num" id="mc-new2" ${codeAttrs(8)} placeholder="${L('Repeat it', 'Repítelo')}" aria-label="${L('Repeat the new app code', 'Repite el nuevo código')}"><button class="btn" type="submit">${L('Change', 'Cambiar')}</button></form>
       <p class="small" style="margin-top:8px">${L('4 to 8 digits. Everyone who uses the app code needs the new one.', 'De 4 a 8 dígitos. Todos los que usan el código de la app necesitarán el nuevo.')}</p>
     </div>
@@ -674,6 +699,7 @@ function render() {
   const typed = {};
   app.querySelectorAll('.sheet input[id], .sheet textarea[id], main input[id]:not([data-act])').forEach(el => { if (el.type !== 'checkbox' && el.type !== 'file' && el.id !== 'code-in') typed[el.id] = el.value; });
   if (SCREEN === 'loading') app.innerHTML = `<div class="auth"><div class="small">${L('Loading…', 'Cargando…')}</div></div>`;
+  else if (SCREEN === 'login') app.innerHTML = `${leadersBar()}<main class="lwrap leader">${viewAdmin()}</main>`;
   else {
     readHash();
     if (isMain()) {
@@ -699,8 +725,8 @@ async function enterCode() {
   BUSY = true; AUTH_ERR = ''; render();
   try {
     await api('POST', '/api/login', { code: CODE_IN });
-    CODE_IN = ''; BUSY = false; location.hash = 'region';
-    await refresh(); startLive();
+    CODE_IN = ''; BUSY = false;
+    await enter();
   } catch (x) { AUTH_ERR = x.message; CODE_IN = ''; BUSY = false; render(); }
 }
 
@@ -714,7 +740,7 @@ app.addEventListener('click', async e => {
     case 'lang': LANG = el.dataset.l; try { localStorage.setItem('cs-lang', LANG); } catch (x) {} break;
     case 'logout':
       try { await api('POST', '/api/logout', {}); } catch (x) { toast(x.message); return; }
-      SHEET = null; CODE_IN = ''; AUTH_ERR = ''; location.hash = 'home'; await refresh(); startLive(); return;
+      CODE_IN = ''; AUTH_ERR = ''; history.replaceState(null, '', location.pathname); askCode(); return;
     case 'pinKey': if (CODE_IN.length < 8) CODE_IN += el.dataset.k; AUTH_ERR = ''; break;
     case 'pinDel': CODE_IN = CODE_IN.slice(0, -1); AUTH_ERR = ''; break;
     case 'period': PERIOD = el.dataset.p; break;
@@ -927,6 +953,12 @@ app.addEventListener('submit', async e => {
     inp.value = '';
     if (await save('branches', id, { name, order, hasTeams: false, goals: { simple: 0, mean: 0, att: 0, tithe: 0, fruit: 0 }, months: {} }, 'set')) toast(L('Branch added.', 'Sucursal agregada.'));
   }
+  if (form === 'leaderCode') {
+    const code = val('lc-new');
+    if (!/^\d{6,8}$/.test(code)) { toast(L('The leaders’ code needs 6 to 8 digits.', 'El código de los líderes necesita de 6 a 8 dígitos.')); return; }
+    try { await api('POST', '/api/codes/leader', { code }); document.getElementById('lc-new').value = ''; await refresh(); toast(L('Leaders’ code saved. Share it with the leaders.', 'Código guardado. Compártelo con los líderes.')); }
+    catch (x) { toast(x.message); }
+  }
   if (form === 'mainCode') {
     const a = val('mc-new'), b = val('mc-new2');
     if (!/^\d{4,8}$/.test(a)) { toast(L('The code needs 4 to 8 digits.', 'El código necesita de 4 a 8 dígitos.')); return; }
@@ -957,15 +989,9 @@ document.addEventListener('visibilitychange', () => {
    ===================================================================== */
 (async () => {
   try {
-    const d = await api('GET', '/api/data');
-    ACCESS = d.access;
-    for (const col of Object.keys(S)) S[col] = d[col];
-    SCREEN = 'app';
-    const mine = remembered();
-    if (!location.hash && !isMain() && S.teams[mine]) history.replaceState(null, '', `#team-${mine}`);
-    render(); startLive();
-    if (VIEW === 'team' && !isMain() && S.teams[VIEW_TEAM]) remember(VIEW_TEAM);
+    await enter();
   } catch (e) {
+    if (SCREEN === 'login') return;
     document.getElementById('app').innerHTML = `<div class="auth"><div class="card"><div class="h">${L('Can’t reach the Church Status server', 'No se puede conectar con el servidor de Church Status')}</div><div class="small">${esc(e.message)}</div><a class="btn" href="/">${L('Try again', 'Intentar de nuevo')}</a></div></div>`;
   }
 })();

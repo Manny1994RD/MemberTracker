@@ -4,7 +4,7 @@ Monthly goals dashboard for the **Santiago region**, in Spanish and English, wit
 
 Every branch (Santiago, La Vega, Moca, Jarabacoa, Puerto Plata) is organized as **branch → group → team → members**. The teams and members can be imported from the church directory in Excel.
 
-- **Leaders don't need a code.** They tap their branch, group and team, and get one checklist with everybody on it. The phone remembers their team.
+- **Leaders share one code**, typed once per phone. They tap their branch, group and team, and get one checklist with everybody on it. The phone remembers their team.
 - **App code (1925 to start):** for the administrator. It opens the monthly reports, the teams overview and settings.
 - Changes show up live on everyone's screen.
 
@@ -19,7 +19,7 @@ You need the app's Docker image published on GitHub first. See [Publish the imag
 1. Open the ZimaOS dashboard, go to **App Store**, and click **+** (top right), then **Install a customized app**. The wording can differ slightly between ZimaOS versions.
 2. Click **Import** (top right), paste the contents of [`docker-compose.yml`](docker-compose.yml), and click **Submit**, then **Install**.
 3. When it's running, open `http://<your-zima-ip>:8383`.
-4. Tap **Administrador** at the bottom and enter the app code **1925**. Then go to **Ajustes** and change it to your own.
+4. Enter the app code **1925**. Then go to **Ajustes** and change it to your own, and choose the **Código de los líderes** (leaders can't get in until you do).
 5. Optional: in **Ajustes → Datos de ejemplo**, load example branches, teams and members to try the app. **Empezar vacío** erases everything when you're ready to use it for real.
 
 The data is saved in `/DATA/AppData/church-status` on the ZimaOS drive, so it survives updates and restarts.
@@ -42,7 +42,7 @@ cd church-status && docker compose -f docker-compose.build.yml up -d --build
 ```
 
 ### Reaching it from outside your home network
-Port 8383 only works on your local network. To reach it from anywhere, use a tunnel such as Tailscale or Cloudflare Tunnel, or a reverse proxy with HTTPS. **Leaders don't need a code, so anyone who can open the address can see names and goals (tithe included) and change checkmarks.** Keep the address private: with Tailscale, use *Serve* (only people on your tailnet), not *Funnel* (the whole internet). When the app is served over HTTPS, set `SECURE_COOKIES: "true"` in the compose file.
+Port 8383 only works on your local network. To reach it from anywhere, use a tunnel such as Tailscale or Cloudflare Tunnel, or a reverse proxy with HTTPS. If the address is open to the whole internet (Tailscale *Funnel*, Cloudflare Tunnel), change the app code from 1925 to 6–8 digits. When the app is served over HTTPS, set `SECURE_COOKIES: "true"` in the compose file.
 
 ---
 
@@ -69,7 +69,7 @@ The workflow in `.github/workflows/docker-publish.yml` tests the app, then build
 
 | Who | What they see |
 |---|---|
-| Leaders (no code) | Branch → group → team → checklist: each member's 7 goals, the team's fruit, adding a person. Also the region results (view only) |
+| Leaders' code | Branch → group → team → checklist: each member's 7 goals, the team's fruit, adding a person. Also the region results (view only) |
 | App code | **Región** (results by month, quarter or year), **Reporte mensual**, **Equipos** (by branch and group, with every member), **Ajustes** |
 
 - **The checklist:** tap a box when the person has done it, tap it again to undo. Goals done several times a month have one numbered box per time: tapping 3 means three times. Everything saves by itself, and the bar at the bottom says whether it was saved.
@@ -92,12 +92,13 @@ The workflow in `.github/workflows/docker-publish.yml` tests the app, then build
   - **Preview first:** you see a summary per branch and anything to check in the Excel (a name twice in one team, a column without a heading) before anything changes.
   - **Agregar y actualizar** adds what's new and keeps everything already in the app: goals and people added in the app. Import an updated Excel this way whenever the directory changes.
   - **Reemplazar** removes all groups, teams and members first.
+- **Leaders' code:** one code of 6 to 8 digits for all leaders, set in **Ajustes → Código de los líderes**. Each phone asks for it once and stays open while it's used at least once a year. Changing it makes every leader type the new one. Leaders who are also administrators tap **Administrador** at the bottom to enter the app code.
 - **App code:**
   - Change it in **Ajustes → Código de la app**: 4 to 8 digits. To start with a different code than 1925 on a new install, set `APP_CODE` in the compose file.
   - After 8 wrong codes from one device, or 40 in total, entering a code pauses for 15 minutes.
   - The code is stored scrambled, so it can be replaced but never shown.
-  - **Cerrar** (top right) goes back to the leaders' view on that device.
-- **Backups:** in **Ajustes → Copia de seguridad**, download a JSON file of all reports, groups, teams and members, or restore one. The app code isn't included. You can also copy `/DATA/AppData/church-status` while the app is stopped.
+  - **Cerrar** (top right) locks the app on that device.
+- **Backups:** in **Ajustes → Copia de seguridad**, download a JSON file of all reports, groups, teams and members, or restore one. Codes aren't included. You can also copy `/DATA/AppData/church-status` while the app is stopped.
 
 ---
 

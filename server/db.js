@@ -30,10 +30,14 @@ function openDatabase(file) {
   // Databases from version 1 also hold a team_codes table and session columns for team and group codes.
   // They're no longer used, and are left alone so going back to version 1 still works.
 
+  // Which leaders' code a session was opened with (added in version 2).
+  try { db.exec("ALTER TABLE access_sessions ADD COLUMN code TEXT NOT NULL DEFAULT ''"); } catch (e) { /* already there */ }
+
   const q = {
     getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
     putSetting: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
-    insertSession: db.prepare('INSERT INTO access_sessions (token_hash, main, expires) VALUES (?, 1, ?)'),
+    insertSession: db.prepare('INSERT INTO access_sessions (token_hash, main, code, expires) VALUES (?, ?, ?, ?)'),
+    extendSession: db.prepare('UPDATE access_sessions SET expires = ? WHERE token_hash = ?'),
     session: db.prepare('SELECT * FROM access_sessions WHERE token_hash = ?'),
     deleteSession: db.prepare('DELETE FROM access_sessions WHERE token_hash = ?'),
     purgeSessions: db.prepare('DELETE FROM access_sessions WHERE expires < ?'),
@@ -45,12 +49,13 @@ function openDatabase(file) {
     countDocs: db.prepare('SELECT COUNT(*) AS n FROM docs'),
   };
 
-  const parseSession = row => row && { tokenHash: row.token_hash, main: !!row.main, expires: row.expires };
+  const parseSession = row => row && { tokenHash: row.token_hash, main: !!row.main, code: row.code, expires: row.expires };
 
   return {
     getSetting: key => q.getSetting.get(key)?.value ?? null,
     putSetting: (key, value) => q.putSetting.run(key, value),
-    insertSession: (hash, expires) => q.insertSession.run(hash, expires),
+    insertSession: (hash, s, expires) => q.insertSession.run(hash, s.main ? 1 : 0, s.code || '', expires),
+    extendSession: (hash, expires) => q.extendSession.run(expires, hash),
     session: hash => parseSession(q.session.get(hash)),
     deleteSession: hash => q.deleteSession.run(hash),
     purgeSessions: () => q.purgeSessions.run(Date.now()),

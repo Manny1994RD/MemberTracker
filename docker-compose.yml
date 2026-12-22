@@ -1,7 +1,7 @@
 # Church Status for ZimaOS (or any Docker host).
 # ZimaOS: App Store → "+" (Custom install) → Import → paste this file → Install.
-# Then open http://<your-zima-ip>:8383. Leaders need no code. For reports and settings, tap Administrador
-# and enter the app code 1925 (change it later in Ajustes).
+# Then open http://<your-zima-ip>:8383. Enter the app code 1925, then in Ajustes change it
+# and choose the leaders' code.
 name: church-status
 
 services:
